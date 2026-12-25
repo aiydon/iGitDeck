@@ -275,7 +275,20 @@ make repo-remove REPO_ID=12 FORCE=1  # 正在同步时强制删除
 uv run python -m igitdeck.maintenance remove 12
 ```
 
-磁盘长期运行后可执行 `make compact`（建议先停止服务）清理过期引用（`refs/pull/*` 等）、临时 pack 并 `git gc --prune=now` 重新打包所有镜像；`REPO_ID=12 make compact` 只处理单个仓库。
+磁盘长期运行后可执行 `make compact`（建议先停止服务）清理过期引用（`refs/pull/*` 等）、临时 pack 并 `git gc --prune=now` 重新打包所有镜像；`REPO_ID=12 make compact` 只处理单个仓库，`JOBS=4 make compact` 并行处理多个镜像（默认 1 个 worker），`KEEP_WORKTREES=1 make compact` 跳过临时 worktree 删除。
+
+### 备份、恢复与升级
+
+```bash
+make backup                         # 备份 SQLite 数据库到 data/backups（可用 BACKUP_DIR= 指定目录）
+make restore BACKUP=data/backups/<备份文件>  # 从备份恢复数据库
+```
+
+- 应用升级执行 schema 迁移前会自动把当前数据库备份到 `data/backups`，并按保留策略清理超出数量的旧备份。
+- 备份只包含 SQLite 数据库；bare 镜像不进入备份（它们是可由仓库地址重建的缓存，保留 `urls.txt` 或重新导入即可）。
+- 恢复前必须停止服务：`restore` 直接替换正在使用的 SQLite 数据库文件，运行中的 Web / 同步进程可能仍持有旧 inode 或与 WAL 竞争，导致写入丢失或恢复结果被覆盖；请先停止 Web 与爬虫进程，再执行 `make restore`，完成后重新启动。
+- `backup` 直接按当前状态快照 SQLite 数据库，不会触发 schema 迁移；`restore` 不要求当前数据库可用，即使当前数据库损坏或 schema 比程序新也能恢复。
+- 恢复较旧 schema 的备份后，旧数据库会在下次启动时自动迁移到当前版本；待恢复的备份文件 schema 比当前程序新或文件损坏时拒绝恢复并以非零状态退出。
 
 完整契约由 FastAPI 生成：`/docs`、`/openapi.json`。前端类型通过
 

@@ -3,7 +3,7 @@ SHELL := /bin/bash
 
 export PATH := $(CURDIR)/bin:$(PATH)
 
-.PHONY: help install scc env types build run api-dev web-dev crawler crawl-once import-user repo-remove compact test lint format typecheck hooks clean
+.PHONY: help install scc env types build run api-dev web-dev crawler crawl-once import-user repo-remove compact backup restore test lint format typecheck hooks clean
 
 help:
 	@printf '%s\n' \
@@ -14,7 +14,9 @@ help:
 		'  make crawl-once Run one crawler pass' \
 		'  make import-user GITHUB_USER=<name>  Import all public GitHub repos of a user' \
 		'  make repo-remove REPO_ID=<id>  Delete a repository and its mirror (operator only)' \
-		'  make compact    Prune extra refs and repack mirrors (operator only)' \
+		'  make compact    Prune extra refs and repack mirrors (worker JOBS, KEEP_WORKTREES=1)' \
+		'  make backup     Back up the SQLite database (optional BACKUP_DIR=<dir>)' \
+		'  make restore    Restore the SQLite database from BACKUP=<file>' \
 		'  make test       Run the backend test suite' \
 		'  make lint       Ruff check + frontend typecheck' \
 		'  make format     Ruff format/fix' \
@@ -72,8 +74,15 @@ repo-remove:
 	@test -n "$(REPO_ID)" || { echo "用法: make repo-remove REPO_ID=<id> [FORCE=1]"; exit 1; }
 	uv run python -m igitdeck.maintenance remove $(REPO_ID) $(if $(FORCE),--force,)
 
+backup:
+	uv run python -m igitdeck.maintenance backup $(if $(BACKUP_DIR),--output $(BACKUP_DIR),)
+
+restore:
+	@test -n "$(BACKUP)" || { echo "用法: make restore BACKUP=<backup-file>"; exit 1; }
+	uv run python -m igitdeck.maintenance restore "$(BACKUP)"
+
 compact:
-	uv run python -m igitdeck.maintenance compact $(if $(REPO_ID),$(REPO_ID),)
+	uv run python -m igitdeck.maintenance compact $(if $(REPO_ID),$(REPO_ID),) --workers $(or $(JOBS),1) $(if $(KEEP_WORKTREES),--keep-worktrees,)
 
 test:
 	uv run pytest
