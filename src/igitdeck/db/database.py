@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from igitdeck.db.backup import pre_migration_backup
 from igitdeck.db.schema import MIGRATIONS, SCHEMA_VERSION
 
 
@@ -43,31 +46,57 @@ class Database:
         finally:
             connection.close()
 
-    def migrate(self) -> None:
+    def migrate(self, *, backups_dir: Path | None = None) -> None:
         """Apply pending migrations atomically and refuse unknown versions.
 
         WAL is a database-level pragma and must run outside a transaction;
         each migration's DDL/data changes and its version bump then commit
         together so a crash cannot leave a half-migrated database.
-        """
-        with self.connection() as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
-            current = self._version(connection)
-            if current == SCHEMA_VERSION:
-                return
-            if current > SCHEMA_VERSION:
-                raise RuntimeError(
-                    f"database schema v{current} is newer than this build's "
-                    f"v{SCHEMA_VERSION}; restore a matching backup"
-                )
-            if current not in {0, *MIGRATIONS}:
-                raise RuntimeError(f"database schema v{current} has no migration path")
 
-        with self.transaction() as connection:
-            for target in sorted(v for v in MIGRATIONS if v > current):
-                for statement in MIGRATIONS[target]:
-                    connection.execute(statement)
-                connection.execute(f"PRAGMA user_version = {target}")
+        A cross-process file lock serializes callers: the WAL pragma itself
+        takes a SQLite lock outside ``BEGIN IMMEDIATE``, so concurrent
+        migrations on a fresh database can race on it with "database is
+        locked" instead of waiting for the immediate transaction.
+        """
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.path.with_name(self.path.name + ".migrate.lock")
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            connection = self.connect()
+            try:
+                connection.execute("PRAGMA journal_mode = WAL")
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    current = self._version(connection)
+                    if current == SCHEMA_VERSION:
+                        connection.execute("ROLLBACK")
+                        return
+                    if current > SCHEMA_VERSION:
+                        raise RuntimeError(
+                            f"database schema v{current} is newer than this build's "
+                            f"v{SCHEMA_VERSION}; restore a matching backup"
+                        )
+                    if current != 0 and current not in MIGRATIONS:
+                        raise RuntimeError(f"database schema v{current} has no migration path")
+
+                    if backups_dir is not None and 0 < current < SCHEMA_VERSION:
+                        pre_migration_backup(self.path, backups_dir)
+
+                    for target in sorted(v for v in MIGRATIONS if v > current):
+                        for statement in MIGRATIONS[target]:
+                            connection.execute(statement)
+                        connection.execute(f"PRAGMA user_version = {target}")
+                    connection.execute("COMMIT")
+                except BaseException:
+                    if connection.in_transaction:
+                        connection.execute("ROLLBACK")
+                    raise
+            finally:
+                connection.close()
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
 
     @staticmethod
     def _version(connection: sqlite3.Connection) -> int:

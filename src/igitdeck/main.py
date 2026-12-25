@@ -46,7 +46,7 @@ def create_app(settings: Settings | None = None, *, with_logging: bool = True) -
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         container.paths.ensure()
-        container.db.migrate()
+        container.db.migrate(backups_dir=container.paths.backups_dir)
         interrupted_repos = container.repos.recover_interrupted()
         interrupted_runs = container.sync_runs.recover_interrupted(utcnow())
         if interrupted_repos or interrupted_runs:

@@ -32,6 +32,10 @@ class StoragePaths(BaseModel):
     def db_path(self) -> Path:
         return self.root / "igiddeck.db"
 
+    @property
+    def backups_dir(self) -> Path:
+        return self.root / "backups"
+
     def ensure(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         self.repos_dir.mkdir(parents=True, exist_ok=True)
