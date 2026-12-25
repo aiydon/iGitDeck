@@ -86,6 +86,8 @@ def create_app(settings: Settings | None = None, *, with_logging: bool = True) -
             warmup_task.cancel()
             with suppress(asyncio.CancelledError):
                 await warmup_task
+            if container.insights is not None:
+                container.insights.close()
             await container.coordinator.shutdown()
 
     app = FastAPI(

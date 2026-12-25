@@ -18,6 +18,7 @@ from igitdeck.paths import StoragePaths
 from igitdeck.repositories.repos import RepoRepository
 from igitdeck.repositories.stats import StatsRepository
 from igitdeck.repositories.sync_runs import SyncRunRepository
+from igitdeck.services.insights_worker import InsightsWorker
 from igitdeck.services.metadata import MetadataClient
 from igitdeck.services.progress import ProgressTracker
 from igitdeck.services.readme import ReadmeService, ReadmeSource
@@ -84,6 +85,7 @@ class SyncService:
         progress: ProgressTracker,
         min_free_disk_bytes: int = 0,
         keep_worktrees: bool = False,
+        insights_worker: InsightsWorker | None = None,
     ) -> None:
         self.repos = repos
         self.stats = stats
@@ -97,6 +99,7 @@ class SyncService:
         self.progress = progress
         self.min_free_disk_bytes = min_free_disk_bytes
         self.keep_worktrees = keep_worktrees
+        self.insights_worker = insights_worker
 
     def sync(self, repo_id: int, trigger: SyncTrigger) -> None:
         repo = self.repos.get(repo_id)
@@ -159,12 +162,20 @@ class SyncService:
             # The repository is ready; git insights are derived data and must
             # not keep the progress bar alive after the status flips.
             self.progress.clear(repo_id)
-            self.trends.refresh(
-                repo_id,
-                bare=mirror.bare,
-                branch=mirror.branch,
-                commit_sha=mirror.commit_sha,
-            )
+            if self.insights_worker is None:
+                self.trends.refresh(
+                    repo_id,
+                    bare=mirror.bare,
+                    branch=mirror.branch,
+                    commit_sha=mirror.commit_sha,
+                )
+            else:
+                self.insights_worker.submit(
+                    repo_id,
+                    bare=mirror.bare,
+                    branch=mirror.branch,
+                    commit_sha=mirror.commit_sha,
+                )
             logger.info(
                 "synced %s/%s @ %s in %.1fs (%s files, %s code lines)",
                 repo.owner,

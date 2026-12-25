@@ -16,6 +16,7 @@ from igitdeck.services.dashboard import DashboardService
 from igitdeck.services.files import FileService
 from igitdeck.services.git_http import GitHttpService
 from igitdeck.services.history import CommitService
+from igitdeck.services.insights_worker import InsightsWorker
 from igitdeck.services.metadata import MetadataClient
 from igitdeck.services.policy import SyncPolicy
 from igitdeck.services.progress import ProgressTracker
@@ -47,6 +48,7 @@ class Container:
         files: FileService,
         metadata: MetadataClient,
         sync: SyncService,
+        insights: InsightsWorker | None,
         coordinator: SyncCoordinator,
         scheduler: SyncScheduler,
         catalog: CatalogService,
@@ -69,6 +71,7 @@ class Container:
         self.files = files
         self.metadata = metadata
         self.sync = sync
+        self.insights = insights
         self.coordinator = coordinator
         self.scheduler = scheduler
         self.catalog = catalog
@@ -106,6 +109,7 @@ def build_container(settings: Settings) -> Container:
     )
     trends = TrendService(git, trend_repository, max_commits=settings.git_insights_max_commits)
     progress = ProgressTracker()
+    insights = InsightsWorker(trends) if settings.background_insights else None
     history = CommitService(git, paths)
     tree = TreeService(git, paths)
     collector = SccStatsCollector(settings.scc_binary, settings.scc_timeout_seconds)
@@ -122,6 +126,7 @@ def build_container(settings: Settings) -> Container:
         progress=progress,
         min_free_disk_bytes=min_free_bytes,
         keep_worktrees=settings.keep_worktrees,
+        insights_worker=insights,
     )
     coordinator = SyncCoordinator(sync, settings.sync_concurrency, progress)
     scheduler = SyncScheduler(
@@ -179,6 +184,7 @@ def build_container(settings: Settings) -> Container:
         files=files,
         metadata=metadata,
         sync=sync,
+        insights=insights,
         coordinator=coordinator,
         scheduler=scheduler,
         catalog=catalog,

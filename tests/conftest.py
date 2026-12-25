@@ -21,6 +21,7 @@ def settings(tmp_path: Path) -> Settings:
         fetch_metadata=False,
         log_level="ERROR",
         min_free_disk_mb=0,
+        background_insights=False,
     )
 
 

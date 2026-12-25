@@ -49,6 +49,9 @@ class Settings(BaseModel):
     git_idle_timeout_seconds: int = Field(1800, ge=10)
     # Keeping checkouts makes later syncs incremental; compact removes them.
     keep_worktrees: bool = False
+    # Generate git-derived trend/activity insights off the sync worker so a
+    # long git log cannot occupy a concurrency slot.
+    background_insights: bool = True
     # Refuse to start (or keep) a transfer when free disk space drops below this.
     min_free_disk_mb: int = Field(2048, ge=0)
     git_http_concurrency: int = Field(4, ge=1, le=64)
