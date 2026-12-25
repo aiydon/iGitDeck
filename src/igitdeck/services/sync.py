@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from igitdeck.clock import from_epoch, utcnow
 from igitdeck.git import GitClient, GitCommandError
-from igitdeck.models.repo import RepoIdentity, RepoRecord, RepoStats
+from igitdeck.models.repo import RepoIdentity, RepoRecord, RepoStats, RepoStatus
 from igitdeck.models.sync import SyncPhase, SyncRunStatus, SyncTrigger
 from igitdeck.paths import StoragePaths
 from igitdeck.repositories.repos import RepoRepository
@@ -114,6 +114,24 @@ class SyncService:
             self._ensure_disk_space()
             mirror = self._update_bare(repo)
             commit_sha = mirror.commit_sha
+            if self._unchanged(repo, mirror):
+                self._record_unchanged(repo, mirror)
+                self.runs.finish(
+                    run_id,
+                    status=SyncRunStatus.SUCCESS,
+                    finished_at=utcnow(),
+                    message=f"{mirror.branch} @ {mirror.commit_sha[:10]} (未变更)",
+                    commit_sha=mirror.commit_sha,
+                )
+                self.progress.clear(repo_id)
+                logger.info(
+                    "unchanged %s/%s @ %s (%.1fs)",
+                    repo.owner,
+                    repo.name,
+                    mirror.commit_sha[:10],
+                    time.monotonic() - started,
+                )
+                return
             self.progress.update(repo_id, phase=SyncPhase.WORKTREE, percent=94)
             self._refresh_worktree(mirror)
             self.progress.update(repo_id, phase=SyncPhase.ANALYZING, percent=96)
@@ -204,6 +222,28 @@ class SyncService:
             worktree=worktree,
             branch=branch,
             commit_sha=self.git.rev_parse(bare, f"refs/heads/{branch}"),
+        )
+
+    def _unchanged(self, repo: RepoRecord, mirror: _Mirror) -> bool:
+        """Stats and git insights only depend on the commit; reuse them if it did not move."""
+        if repo.status is not RepoStatus.READY or repo.commit_sha != mirror.commit_sha:
+            return False
+        snapshot = self.stats.latest(repo.id)
+        return snapshot is not None and snapshot.commit_sha == mirror.commit_sha
+
+    def _record_unchanged(self, repo: RepoRecord, mirror: _Mirror) -> None:
+        last_commit_at = repo.last_commit_at
+        if last_commit_at is None:
+            last_commit_at = from_epoch(self.git.commit_time(mirror.bare, mirror.commit_sha))
+        self.repos.mark_success(
+            repo.id,
+            synced_at=utcnow(),
+            default_branch=mirror.branch,
+            commit_sha=mirror.commit_sha,
+            last_commit_at=last_commit_at or utcnow(),
+            readme_path=repo.readme_path,
+            readme_text=repo.readme_text,
+            description=repo.description,
         )
 
     def _capture(self, repo: RepoRecord, mirror: _Mirror) -> _Capture:

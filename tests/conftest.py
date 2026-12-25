@@ -35,12 +35,14 @@ class FakeStatsCollector:
     """Predictable collector so sync tests do not depend on the scc binary."""
 
     def __init__(self, languages: Sequence[LanguageStat] | None = None) -> None:
+        self.calls = 0
         self.languages = tuple(
             languages
             or (LanguageStat(name="Python", code=10, comment=2, blank=3, files=1, percent=100.0),)
         )
 
     def collect(self, tree: Path, disk_roots: Sequence[Path]) -> CollectedStats:
+        self.calls += 1
         del tree  # the fake ignores file contents; disk roots are enough
         return CollectedStats(
             languages=list(self.languages),

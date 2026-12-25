@@ -272,3 +272,28 @@ def test_sync_refuses_when_disk_space_is_low(
     runs = repo_runs(record.id, 10)
     assert len(runs) == 1
     assert runs[0].status is SyncRunStatus.FAILED
+
+
+def test_unchanged_sync_skips_worktree_and_scc(
+    container: Container,
+    fake_collector: FakeStatsCollector,
+    make_git_repo,
+) -> None:
+    source = make_git_repo({"app.py": "print('one')\n"})
+    container.sync.collector = fake_collector
+    record = add_local_repo(container, source, name="steady")
+
+    container.sync.sync(record.id, SyncTrigger.MANUAL)
+    assert fake_collector.calls == 1
+    first = container.repos.get(record.id)
+    assert first is not None and first.last_synced_at is not None
+
+    container.sync.sync(record.id, SyncTrigger.SCHEDULED)
+
+    assert fake_collector.calls == 1
+    worktree = container.paths.worktree(first.platform, first.owner, first.name)
+    assert not worktree.exists()
+    again = container.repos.get(record.id)
+    assert again is not None
+    assert again.status is RepoStatus.READY
+    assert again.commit_sha == first.commit_sha
