@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import os
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,6 +17,17 @@ from igitdeck.db.schema import MIGRATIONS, SCHEMA_VERSION
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._generation = 0
+        self._generation_lock = threading.Lock()
+
+    @property
+    def generation(self) -> int:
+        """Monotonic commit counter used to invalidate in-process read caches."""
+        return self._generation
+
+    def _bump_generation(self) -> None:
+        with self._generation_lock:
+            self._generation += 1
 
     def connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,6 +55,8 @@ class Database:
         except BaseException:
             connection.rollback()
             raise
+        else:
+            self._bump_generation()
         finally:
             connection.close()
 
@@ -88,6 +102,7 @@ class Database:
                             connection.execute(statement)
                         connection.execute(f"PRAGMA user_version = {target}")
                     connection.execute("COMMIT")
+                    self._bump_generation()
                 except BaseException:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")

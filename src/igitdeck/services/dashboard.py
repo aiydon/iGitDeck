@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from igitdeck.clock import utcnow
 from igitdeck.languages import with_shares
 from igitdeck.models.dashboard import (
@@ -49,8 +51,22 @@ class DashboardService:
         self.trends = trends
         self.policy = policy
         self.auto_sync = auto_sync
+        self._cache_lock = threading.Lock()
+        self._status_cache: tuple[int, SystemStatus] | None = None
+        self._overview_cache: tuple[int, Overview] | None = None
 
     def status(self) -> SystemStatus:
+        generation = self.repos.db.generation
+        with self._cache_lock:
+            cached = self._status_cache
+        if cached is not None and cached[0] == generation:
+            return cached[1]
+        result = self._build_status()
+        with self._cache_lock:
+            self._status_cache = (generation, result)
+        return result
+
+    def _build_status(self) -> SystemStatus:
         counts = self.repos.counts_by(FacetField.STATUS)
         now = utcnow()
         candidates = self.repos.sync_candidates()
@@ -106,6 +122,17 @@ class DashboardService:
         )
 
     def overview(self) -> Overview:
+        generation = self.repos.db.generation
+        with self._cache_lock:
+            cached = self._overview_cache
+        if cached is not None and cached[0] == generation:
+            return cached[1]
+        result = self._build_overview()
+        with self._cache_lock:
+            self._overview_cache = (generation, result)
+        return result
+
+    def _build_overview(self) -> Overview:
         status_counts = self.repos.counts_by(FacetField.STATUS)
         language_totals = self.stats.language_totals()
         languages = with_shares([total.as_stat() for total in language_totals])
