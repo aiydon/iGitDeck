@@ -7,6 +7,7 @@ mirror must stay an operator action on the host, not a web endpoint.
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 
 from igitdeck.config import load_settings
@@ -83,6 +84,10 @@ def _compact(container: Container, repo_id: int | None) -> int:
         try:
             removed = container.git.prune_extra_refs(bare)
             had_keep = container.git.clean_pack_garbage(bare)
+            worktree = container.paths.worktree(record.platform, record.owner, record.name)
+            had_worktree = worktree.exists()
+            if had_worktree:
+                shutil.rmtree(worktree, ignore_errors=True)
             container.git.pack_refs(bare)
             container.git.gc(bare)
         except GitCommandError as exc:
@@ -91,7 +96,8 @@ def _compact(container: Container, repo_id: int | None) -> int:
         else:
             compacted += 1
             print(
-                f"{record.full_name}: refs-{removed} keep-{int(had_keep)} compacted",
+                f"{record.full_name}: refs-{removed} keep-{int(had_keep)} "
+                f"worktree-{int(had_worktree)} compacted",
                 flush=True,
             )
     print(f"已完成 {compacted} 个镜像，失败 {failed} 个", flush=True)

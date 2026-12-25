@@ -109,6 +109,7 @@ class SyncService:
         self.repos.mark_syncing(repo_id, started_at)
         commit_sha: str | None = None
         mirror: _Mirror | None = None
+        worktree_ready = False
 
         try:
             self._ensure_disk_space()
@@ -134,11 +135,13 @@ class SyncService:
                 return
             self.progress.update(repo_id, phase=SyncPhase.WORKTREE, percent=94)
             self._refresh_worktree(mirror)
+            worktree_ready = True
             self.progress.update(repo_id, phase=SyncPhase.ANALYZING, percent=96)
             capture = self._capture(repo, mirror)
             # The checkout was only needed for scc and README discovery; drop it
             # before persisting so mirrors do not keep a second copy of the tree.
             self._discard_worktree(mirror)
+            worktree_ready = False
             self.progress.update(repo_id, phase=SyncPhase.ANALYZING, percent=99)
 
             self._persist(repo_id, capture)
@@ -168,12 +171,12 @@ class SyncService:
                 capture.stats.code_lines,
             )
         except Exception as exc:  # every failure belongs in the run log
-            if mirror is not None:
+            if mirror is not None and worktree_ready:
                 self._discard_worktree(mirror)
             self._cleanup_after_failure(repo)
             self._record_failure(repo, run_id, commit_sha, exc)
         finally:
-            if mirror is not None:
+            if mirror is not None and worktree_ready:
                 self._discard_worktree(mirror)
             self.progress.clear(repo_id)
 
