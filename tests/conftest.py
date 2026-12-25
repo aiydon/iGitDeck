@@ -20,6 +20,7 @@ def settings(tmp_path: Path) -> Settings:
         auto_sync=False,
         fetch_metadata=False,
         log_level="ERROR",
+        min_free_disk_mb=0,
     )
 
 
