@@ -18,6 +18,7 @@ from igitdeck.models.errors import (
 from igitdeck.models.repo import (
     FacetField,
     Platform,
+    ReadmeView,
     RepoAddResult,
     RepoBatchItem,
     RepoBatchResult,
@@ -37,6 +38,7 @@ from igitdeck.paths import StoragePaths
 from igitdeck.repositories.repos import RepoRepository
 from igitdeck.repositories.stats import StatsRepository
 from igitdeck.search import build_fts_query
+from igitdeck.services.cache import BoundedCache
 from igitdeck.services.history import CommitService
 from igitdeck.services.metadata import MetadataClient
 from igitdeck.services.policy import SyncPolicy
@@ -74,6 +76,7 @@ class CatalogService:
         self.history = history
         self.policy = policy
         self.auto_sync = auto_sync
+        self._readme_cache: BoundedCache[tuple[int, str, str], ReadmeView] = BoundedCache(64)
 
     def add(
         self,
@@ -176,13 +179,19 @@ class CatalogService:
             ref = record.commit_sha or record.default_branch
             bare = self.paths.bare_repo(record.platform, record.owner, record.name)
             if ref is not None and bare.is_dir():
-                try:
-                    raw = self.git.read_blob(
-                        bare, ref, record.readme_path, max_bytes=self.readme.max_bytes
-                    )
-                    readme_view = self.readme.render_bytes(raw, record.readme_path, record.id)
-                except (GitCommandError, OSError) as exc:
-                    logger.debug("README unavailable for repo %s: %s", repo_id, exc)
+                cache_key = (record.id, ref, record.readme_path)
+                readme_view = self._readme_cache.get(cache_key)
+                if readme_view is None:
+                    try:
+                        raw = self.git.read_blob(
+                            bare, ref, record.readme_path, max_bytes=self.readme.max_bytes
+                        )
+                        readme_view = self.readme.render_bytes(raw, record.readme_path, record.id)
+                    except (GitCommandError, OSError) as exc:
+                        logger.debug("README unavailable for repo %s: %s", repo_id, exc)
+                    else:
+                        if record.commit_sha:
+                            self._readme_cache.set(cache_key, readme_view)
 
         insights = self._insights(record, stats)
         return RepoDetail(

@@ -219,16 +219,12 @@ class TrendService:
 
     def aggregate_activity(self, weeks: int = ACTIVITY_WEEKS) -> list[DayActivity]:
         """Sum daily commits across mirrored repositories for the dashboard."""
-        counts: Counter[date] = Counter()
-        for record in self.trends.current_all():
-            for day in record.activity:
-                counts[day.day] += day.commits
-        if not counts:
-            return []
-
         today = utcnow().date()
         end = today + timedelta(days=6 - today.weekday())
         start = end - timedelta(days=weeks * 7 - 1)
+        counts = self.trends.activity_totals(start, end)
+        if not counts:
+            return []
         return [
             DayActivity(
                 day=start + timedelta(days=offset),

@@ -6,6 +6,7 @@ import pytest
 
 import igitdeck.repositories.sync_runs as sync_runs_module
 from igitdeck.models.repo import (
+    DayActivity,
     LanguageStat,
     Platform,
     RepoIdentity,
@@ -14,6 +15,7 @@ from igitdeck.models.repo import (
     RepoStatus,
 )
 from igitdeck.models.sync import SyncQuery, SyncRunStatus, SyncTrigger
+from igitdeck.repositories.trends import TrendRepository
 from igitdeck.services.container import Container
 
 
@@ -114,6 +116,46 @@ def test_sync_runs_are_capped_per_repository(
     assert [run.message for run in page] == ["run 4", "run 3"]
     failed, failed_total = container.sync_runs.page(SyncQuery(status=SyncRunStatus.FAILED))
     assert (failed, failed_total) == ([], 0)
+
+
+def test_deleting_repository_removes_materialised_aggregates(container: Container) -> None:
+    record = add_repo(container, "gone")
+    container.repos.mark_success(
+        record.id,
+        synced_at=datetime.now(UTC),
+        default_branch="main",
+        commit_sha="sha",
+        last_commit_at=datetime.now(UTC),
+        readme_path=None,
+        readme_text=None,
+        description=None,
+    )
+    container.stats.add_snapshot(
+        record.id,
+        RepoStats(
+            captured_at=datetime.now(UTC),
+            commit_sha="sha",
+            code_lines=10,
+            comment_lines=0,
+            blank_lines=0,
+            file_count=1,
+            disk_bytes=1,
+            languages=[LanguageStat(name="Go", code=10, comment=0, blank=0, files=1)],
+        ),
+    )
+    TrendRepository(container.db).save(
+        record.id,
+        commit_sha="sha",
+        points=[],
+        activity=[DayActivity(day=datetime.now(UTC).date(), commits=3)],
+    )
+    assert [total.name for total in container.stats.language_totals()] == ["Go"]
+    assert sum(day.commits for day in container.dashboard.overview().activity) == 3
+
+    container.catalog.delete(record.id)
+
+    assert container.stats.language_totals() == []
+    assert sum(day.commits for day in container.dashboard.overview().activity) == 0
 
 
 def test_language_totals_merge_repositories_sharing_a_language(

@@ -10,6 +10,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pydantic import BaseModel, computed_field
@@ -27,6 +28,14 @@ class GitCommandError(RuntimeError):
 class GitResult(BaseModel):
     stdout: str
     stderr: str
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteRefs:
+    """One `ls-remote --symref` pass: the default branch and all useful refs."""
+
+    branch: str | None
+    refs: dict[str, str] = field(default_factory=dict)
 
 
 _PROGRESS_LINE = re.compile(
@@ -303,11 +312,56 @@ class GitClient:
         else:
             self._run(args)
 
+    def remote_refs(self, url: str) -> RemoteRefs:
+        """Read remote HEAD and heads/tags in one network round-trip.
+
+        Sync uses this both to learn the default branch and to skip a full
+        `git fetch` when every served ref already points at the same commit.
+        """
+        result = self._run(
+            ["ls-remote", "--symref", url],
+            timeout=min(self.timeout_seconds, 120),
+        )
+        branch: str | None = None
+        refs: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            if line.startswith("ref: "):
+                reference, _, target = line.partition("\t")
+                if target.strip() == "HEAD":
+                    name = reference.removeprefix("ref: ").strip()
+                    if name.startswith("refs/heads/"):
+                        branch = name.removeprefix("refs/heads/")
+                continue
+            sha, _, name = line.partition("\t")
+            if not sha or not name or name.endswith("^{}"):
+                continue
+            if name.startswith(("refs/heads/", "refs/tags/")):
+                refs[name] = sha
+        return RemoteRefs(branch=branch, refs=refs)
+
+    def local_refs(self, bare: Path) -> dict[str, str]:
+        result = self._run(
+            [
+                "--git-dir",
+                str(bare),
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+                "refs/tags",
+            ]
+        )
+        refs: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            name, _, sha = line.partition(" ")
+            if name and sha:
+                refs[name] = sha
+        return refs
+
     def fetch(self, bare: Path, on_progress: ProgressCallback | None = None) -> None:
         # Explicit refspecs keep pull-request / merge-request refs (and the old
         # objects they pin) out of the mirror; only branches and tags are useful
         # for cloning and code insight.
-        args = ["--git-dir", str(bare), "fetch", "--prune"]
+        args = ["--git-dir", str(bare), "fetch", "--prune", "--prune-tags"]
         args.append("--progress" if on_progress else "--quiet")
         args.extend(
             [

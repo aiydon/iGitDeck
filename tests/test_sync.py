@@ -304,6 +304,53 @@ def test_sync_refuses_when_disk_space_is_low(
     assert runs[0].status is SyncRunStatus.FAILED
 
 
+def test_unchanged_sync_skips_fetch_when_refs_match(
+    container: Container,
+    fake_collector: FakeStatsCollector,
+    make_git_repo,
+    monkeypatch,
+) -> None:
+    source = make_git_repo({"app.py": "print('one')\n"})
+    container.sync.collector = fake_collector
+    record = add_local_repo(container, source, name="refs-match")
+    container.sync.sync(record.id, SyncTrigger.MANUAL)
+
+    def fail_fetch(*args, **kwargs):
+        raise AssertionError("--git-dir fetch should be skipped when refs match")
+
+    monkeypatch.setattr(container.sync.git, "fetch", fail_fetch)
+    container.sync.sync(record.id, SyncTrigger.SCHEDULED)
+
+    assert container.repos.get(record.id).status is RepoStatus.READY  # type: ignore[union-attr]
+
+
+def test_keep_worktrees_reuses_checkout_for_incremental_sync(
+    container: Container,
+    fake_collector: FakeStatsCollector,
+    make_git_repo,
+    git,
+) -> None:
+    source = make_git_repo({"app.py": "print('one')\n"})
+    container.sync.collector = fake_collector
+    container.sync.keep_worktrees = True
+    record = add_local_repo(container, source, name="reuse-tree")
+
+    container.sync.sync(record.id, SyncTrigger.MANUAL)
+    synced = container.repos.get(record.id)
+    assert synced is not None
+    worktree = container.paths.worktree(synced.platform, synced.owner, synced.name)
+    assert worktree.is_dir()
+
+    (source / "app.py").write_text("print('two')\nprint('three')\n", encoding="utf-8")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "update")
+    container.sync.sync(record.id, SyncTrigger.SCHEDULED)
+
+    assert fake_collector.calls == 2
+    assert worktree.is_dir()
+    assert (worktree / "app.py").read_text(encoding="utf-8") == "print('two')\nprint('three')\n"
+
+
 def test_unchanged_sync_skips_worktree_and_scc(
     container: Container,
     fake_collector: FakeStatsCollector,

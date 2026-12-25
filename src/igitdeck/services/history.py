@@ -7,6 +7,7 @@ import logging
 from igitdeck.git import GitClient, GitCommandError
 from igitdeck.models.repo import CommitSummary, RepoRecord
 from igitdeck.paths import StoragePaths
+from igitdeck.services.cache import BoundedCache
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +18,7 @@ class CommitService:
     def __init__(self, git: GitClient, paths: StoragePaths) -> None:
         self.git = git
         self.paths = paths
+        self._cache: BoundedCache[tuple[int, str, str, int], list[CommitSummary]] = BoundedCache(64)
 
     def recent(self, record: RepoRecord, limit: int = RECENT_COMMIT_LIMIT) -> list[CommitSummary]:
         """Best effort: a missing mirror or git failure yields an empty list."""
@@ -25,8 +27,14 @@ class CommitService:
         bare = self.paths.bare_repo(record.platform, record.owner, record.name)
         if not bare.is_dir():
             return []
+        cache_key = (record.id, record.commit_sha, record.default_branch, limit)
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            return cached
         try:
-            return self.git.recent_commits(bare, record.default_branch, limit)
+            commits = self.git.recent_commits(bare, record.default_branch, limit)
         except GitCommandError as exc:
             logger.warning("recent commits unavailable for repo %s: %s", record.id, exc)
             return []
+        self._cache.set(cache_key, commits)
+        return commits

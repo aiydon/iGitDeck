@@ -312,6 +312,15 @@ def test_dashboard_aggregates_daily_activity(container: Container) -> None:
     assert len(overview.activity) == 364
     assert overview.activity[-1].day.weekday() == 6
 
+    # A trend captured for another commit must not leak into the overview.
+    TrendRepository(container.db).save(
+        record.id,
+        commit_sha="b" * 40,
+        points=[],
+        activity=[DayActivity(day=today, commits=9)],
+    )
+    assert sum(entry.commits for entry in container.dashboard.overview().activity) == 0
+
 
 def test_catalog_detail_activity_and_no_sync_runs(container: Container, make_git_repo, git) -> None:
     source = make_git_repo({"a.txt": "one\ntwo\n"})

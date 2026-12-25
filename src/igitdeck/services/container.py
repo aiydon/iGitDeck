@@ -121,6 +121,7 @@ def build_container(settings: Settings) -> Container:
         trends=trends,
         progress=progress,
         min_free_disk_bytes=min_free_bytes,
+        keep_worktrees=settings.keep_worktrees,
     )
     coordinator = SyncCoordinator(sync, settings.sync_concurrency, progress)
     scheduler = SyncScheduler(

@@ -9,6 +9,7 @@ from igitdeck.git import GitClient, GitCommandError
 from igitdeck.models.repo import RepoRecord
 from igitdeck.models.tree import RepoTree, TreeNode
 from igitdeck.paths import StoragePaths
+from igitdeck.services.cache import BoundedCache
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +121,7 @@ class TreeService:
     def __init__(self, git: GitClient, paths: StoragePaths) -> None:
         self.git = git
         self.paths = paths
+        self._cache: BoundedCache[tuple[int, str, int, int], RepoTree] = BoundedCache(64)
 
     def build(
         self,
@@ -134,14 +136,21 @@ class TreeService:
         bare = self.paths.bare_repo(record.platform, record.owner, record.name)
         if not bare.is_dir():
             return RepoTree()
+        cache_key = (record.id, ref, depth, max_nodes)
+        cached = self._cache.get(cache_key) if record.commit_sha else None
+        if cached is not None:
+            return cached
         try:
             entries = self.git.tree_entries(bare, ref)
         except GitCommandError as exc:
             logger.warning("tree unavailable for repo %s: %s", record.id, exc)
             return RepoTree()
-        return build_tree(
+        tree = build_tree(
             entries,
             commit_sha=record.commit_sha,
             depth=depth,
             max_nodes=max_nodes,
         )
+        if record.commit_sha:
+            self._cache.set(cache_key, tree)
+        return tree

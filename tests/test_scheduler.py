@@ -82,6 +82,43 @@ def test_scheduler_tick_requests_due_repositories(container: Container) -> None:
     assert all(trigger is SyncTrigger.SCHEDULED for _, trigger in coordinator.requested)
 
 
+def test_scheduler_fills_only_available_coordinator_slots(container: Container) -> None:
+    class BusyCoordinator:
+        available_slots = 1
+
+        def __init__(self) -> None:
+            self.requested: list[int] = []
+
+        def request(self, repo_id: int, trigger: SyncTrigger):
+            self.requested.append(repo_id)
+
+            async def complete() -> None:
+                return None
+
+            return asyncio.create_task(complete())
+
+    for name in ("one", "two", "three"):
+        make_repo(container, name)
+    coordinator = BusyCoordinator()
+    scheduler = SyncScheduler(
+        coordinator=coordinator,
+        repos=container.repos,
+        runs=container.sync_runs,
+        policy=SyncPolicy(
+            interval_seconds=3600,
+            retry_base_seconds=300,
+            retry_max_seconds=1200,
+        ),
+        poll_seconds=15,
+        batch_size=10,
+        stale_after_seconds=3600,
+    )
+
+    asyncio.run(scheduler.tick())
+
+    assert len(coordinator.requested) == 1
+
+
 def test_scheduler_fails_stale_syncing_rows(container: Container, repo_runs) -> None:
     now = datetime.now(UTC)
     stuck = make_repo(container, "stuck")

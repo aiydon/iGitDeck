@@ -238,3 +238,67 @@ def test_migrate_v7_realigns_stored_snapshot_totals(tmp_path: Path) -> None:
         assert row == (50, 1, 7, 5)
     finally:
         connection.close()
+
+
+def test_migrate_v8_builds_aggregate_tables_and_queues_stale_errors(tmp_path: Path) -> None:
+    path = tmp_path / "v7.db"
+    connection = sqlite3.connect(path)
+    for target in range(1, 8):
+        for statement in MIGRATIONS[target]:
+            connection.execute(statement)
+    connection.execute(
+        """
+        INSERT INTO repos (platform, owner, name, url, source, status, added_at, commit_sha)
+        VALUES ('github', 'a', 'b', 'u', 'manual', 'ready', 1, 'sha')
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO repo_snapshots (
+            repo_id, captured_at, commit_sha, code_lines,
+            comment_lines, blank_lines, file_count, disk_bytes, languages
+        ) VALUES (1, 1, 'sha', 50, 0, 0, 5, 100, ?)
+        """,
+        (
+            '[{"name":"Python","code":10,"files":2,"bytes":100},'
+            '{"name":"JSON","code":40,"files":3,"bytes":50}]',
+        ),
+    )
+    connection.execute(
+        """
+        INSERT INTO repo_trends (repo_id, commit_sha, generated_at, points, activity)
+        VALUES (1, 'sha', 1, '[]', ?)
+        """,
+        ('[{"day":"2026-01-01","commits":3},{"day":"2026-01-02","commits":1}]',),
+    )
+    connection.execute(
+        """
+        INSERT INTO repos (
+            platform, owner, name, url, source, status, added_at,
+            consecutive_failures, error_message
+        ) VALUES ('github', 'c', 'd', 'v', 'manual', 'error', 1, 5, '同步超时，稍后自动重试')
+        """
+    )
+    connection.execute("PRAGMA user_version = 7")
+    connection.commit()
+    connection.close()
+
+    Database(path).migrate()
+
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        languages = connection.execute(
+            "SELECT name, code, files, bytes FROM repo_languages ORDER BY name"
+        ).fetchall()
+        assert languages == [("JSON", 40, 3, 50), ("Python", 10, 2, 100)]
+        activity = connection.execute(
+            "SELECT day, commits FROM repo_activity ORDER BY day"
+        ).fetchall()
+        assert activity == [("2026-01-01", 3), ("2026-01-02", 1)]
+        row = connection.execute(
+            "SELECT status, consecutive_failures, error_message FROM repos WHERE id = 2"
+        ).fetchone()
+        assert row == ("pending", 0, None)
+    finally:
+        connection.close()

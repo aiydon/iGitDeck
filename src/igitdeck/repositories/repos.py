@@ -24,6 +24,12 @@ from igitdeck.models.repo import (
     SortField,
     SortOrder,
 )
+from igitdeck.repositories.aggregates import (
+    add_repo_activity,
+    add_repo_languages,
+    subtract_repo_activity,
+    subtract_repo_languages,
+)
 from igitdeck.repositories.sql import latest_snapshot_join
 from igitdeck.search import SNIPPET_ELLIPSIS, SNIPPET_TOKENS, parse_snippet
 
@@ -47,6 +53,8 @@ _REPO_COLUMNS = (
     "added_at",
     "commit_sha",
 )
+
+_REPO_LIGHT_COLUMNS = tuple(column for column in _REPO_COLUMNS if column != "readme_text")
 
 _SNAPSHOT_COLUMNS = (
     "id",
@@ -82,8 +90,9 @@ class _ListSource(BaseModel):
     where_params: tuple[object, ...]
 
 
-def _repo_select(alias: str = "r") -> str:
-    return ", ".join(f"{alias}.{column}" for column in _REPO_COLUMNS)
+def _repo_select(alias: str = "r", *, include_readme: bool = True) -> str:
+    columns = _REPO_COLUMNS if include_readme else _REPO_LIGHT_COLUMNS
+    return ", ".join(f"{alias}.{column}" for column in columns)
 
 
 def _snapshot_select(alias: str = "l", prefix: str = "") -> str:
@@ -91,6 +100,7 @@ def _snapshot_select(alias: str = "l", prefix: str = "") -> str:
 
 
 def _repo_record(row: sqlite3.Row) -> RepoRecord:
+    columns = row.keys()
     return RepoRecord(
         id=row["id"],
         platform=row["platform"],
@@ -102,7 +112,7 @@ def _repo_record(row: sqlite3.Row) -> RepoRecord:
         description=row["description"],
         default_branch=row["default_branch"],
         readme_path=row["readme_path"],
-        readme_text=row["readme_text"],
+        readme_text=row["readme_text"] if "readme_text" in columns else None,
         last_commit_at=from_epoch(row["last_commit_at"]),
         last_synced_at=from_epoch(row["last_synced_at"]),
         last_attempt_at=from_epoch(row["last_attempt_at"]),
@@ -194,7 +204,7 @@ class RepoRepository:
     def all_records(self) -> list[RepoRecord]:
         with self.db.connection() as connection:
             rows = connection.execute(
-                f"SELECT {_repo_select()} FROM repos r ORDER BY r.id"
+                f"SELECT {_repo_select(include_readme=False)} FROM repos r ORDER BY r.id"
             ).fetchall()
         return [_repo_record(row) for row in rows]
 
@@ -209,7 +219,7 @@ class RepoRepository:
             ).fetchone()[0]
             rows = connection.execute(
                 f"""
-                SELECT {_repo_select()}, {_snapshot_select(prefix="snapshot_")}
+                SELECT {_repo_select(include_readme=False)}, {_snapshot_select(prefix="snapshot_")}
                        {source.select_sql}
                 {source.from_sql}
                 {order_sql}
@@ -241,6 +251,16 @@ class RepoRepository:
             ).fetchone()
             if row is None:
                 return None
+            trend = connection.execute(
+                "SELECT commit_sha FROM repo_trends WHERE repo_id = ?", (repo_id,)
+            ).fetchone()
+            if trend is not None and trend["commit_sha"] == row["commit_sha"]:
+                subtract_repo_activity(connection, repo_id)
+            snapshot = connection.execute(
+                "SELECT commit_sha FROM repo_snapshots WHERE repo_id = ?", (repo_id,)
+            ).fetchone()
+            if snapshot is not None and snapshot["commit_sha"] == row["commit_sha"]:
+                subtract_repo_languages(connection, repo_id)
             connection.execute("DELETE FROM repos WHERE id = ?", (repo_id,))
         return _repo_record(row)
 
@@ -248,7 +268,7 @@ class RepoRepository:
         with self.db.connection() as connection:
             rows = connection.execute(
                 f"""
-                SELECT {_repo_select()}
+                SELECT {_repo_select(include_readme=False)}
                 FROM repos r
                 WHERE r.last_attempt_at IS NOT NULL
                 ORDER BY r.last_attempt_at DESC, r.id DESC
@@ -286,7 +306,7 @@ class RepoRepository:
         with self.db.connection() as connection:
             rows = connection.execute(
                 f"""
-                SELECT {_repo_select()}
+                SELECT {_repo_select(include_readme=False)}
                 FROM repos r
                 LEFT JOIN repo_trends t
                     ON t.repo_id = r.id AND t.commit_sha = r.commit_sha
@@ -304,7 +324,7 @@ class RepoRepository:
         with self.db.connection() as connection:
             rows = connection.execute(
                 f"""
-                SELECT {_repo_select()}
+                SELECT {_repo_select(include_readme=False)}
                 FROM repos r
                 WHERE r.status != ?
                 ORDER BY (r.last_attempt_at IS NOT NULL), r.last_attempt_at, r.id
@@ -334,6 +354,34 @@ class RepoRepository:
         description: str | None,
     ) -> None:
         with self.db.transaction() as connection:
+            current = connection.execute(
+                """
+                SELECT r.commit_sha AS repo_commit,
+                       t.commit_sha AS trend_commit,
+                       s.commit_sha AS snapshot_commit
+                FROM repos r
+                LEFT JOIN repo_trends t ON t.repo_id = r.id
+                LEFT JOIN repo_snapshots s ON s.repo_id = r.id
+                WHERE r.id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            old_trend_matched = (
+                current is not None
+                and current["trend_commit"] is not None
+                and current["trend_commit"] == current["repo_commit"]
+            )
+            new_trend_matched = current is not None and current["trend_commit"] == commit_sha
+            old_lang_matched = (
+                current is not None
+                and current["snapshot_commit"] is not None
+                and current["snapshot_commit"] == current["repo_commit"]
+            )
+            new_lang_matched = current is not None and current["snapshot_commit"] == commit_sha
+            if old_trend_matched and not new_trend_matched:
+                subtract_repo_activity(connection, repo_id)
+            if old_lang_matched and not new_lang_matched:
+                subtract_repo_languages(connection, repo_id)
             connection.execute(
                 """
                 UPDATE repos
@@ -361,6 +409,10 @@ class RepoRepository:
                     repo_id,
                 ),
             )
+            if new_trend_matched and not old_trend_matched:
+                add_repo_activity(connection, repo_id)
+            if new_lang_matched and not old_lang_matched:
+                add_repo_languages(connection, repo_id)
 
     def mark_failure(self, repo_id: int, message: str) -> None:
         with self.db.transaction() as connection:

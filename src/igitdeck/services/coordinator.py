@@ -20,9 +20,11 @@ class SyncCoordinator:
     def __init__(self, sync: SyncRunner, concurrency: int, progress: ProgressTracker) -> None:
         self.sync = sync
         self.progress = progress
+        self.concurrency = concurrency
         self._semaphore = asyncio.Semaphore(concurrency)
         self._running: set[int] = set()
         self._tasks: set[asyncio.Task[None]] = set()
+        self._changed = asyncio.Event()
 
     def request(self, repo_id: int, trigger: SyncTrigger) -> asyncio.Task[None] | None:
         """Launch a sync unless that repository is already running. Event-loop only."""
@@ -51,6 +53,21 @@ class SyncCoordinator:
         self._running.discard(repo_id)
         self._tasks.discard(task)
         self.progress.clear(repo_id)
+        self._changed.set()
+
+    @property
+    def available_slots(self) -> int:
+        """Remaining task slots, including tasks still waiting on the semaphore."""
+        return max(0, self.concurrency - len(self._running))
+
+    async def wait_for_change(self, timeout: float) -> None:
+        """Wake when any sync finishes, or after `timeout` seconds."""
+        try:
+            await asyncio.wait_for(self._changed.wait(), timeout)
+        except TimeoutError:
+            pass
+        finally:
+            self._changed.clear()
 
     def is_running(self, repo_id: int) -> bool:
         return repo_id in self._running

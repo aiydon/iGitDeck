@@ -44,7 +44,11 @@ class Settings(BaseModel):
     # Hard cap per git invocation, regardless of activity.
     git_timeout_seconds: int = Field(3600, ge=10)
     # Streamed clone/fetch is aborted only when git stops reporting progress.
-    git_idle_timeout_seconds: int = Field(300, ge=10)
+    # Local delta resolution on slow disks can be silent for minutes, so this
+    # is deliberately generous; the hard cap still bounds the whole command.
+    git_idle_timeout_seconds: int = Field(1800, ge=10)
+    # Keeping checkouts makes later syncs incremental; compact removes them.
+    keep_worktrees: bool = False
     # Refuse to start (or keep) a transfer when free disk space drops below this.
     min_free_disk_mb: int = Field(2048, ge=0)
     git_http_concurrency: int = Field(4, ge=1, le=64)

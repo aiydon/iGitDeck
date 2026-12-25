@@ -5,7 +5,7 @@ Bump SCHEMA_VERSION and append the migration statements when the schema changes.
 
 from __future__ import annotations
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Each entry upgrades the database from the previous version to its key.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -218,6 +218,107 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
                 SELECT coalesce(sum(json_extract(value, '$.files')), 0)
                 FROM json_each(repo_snapshots.languages)
             )
+        """,
+    ),
+    8: (
+        # Normalised aggregates: overview/status poll every few seconds and
+        # decoding every repository's snapshot/activity JSON made them O(total
+        # history). Small per-repository tables keep those reads flat.
+        """
+        CREATE TABLE IF NOT EXISTS repo_languages (
+            repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            code INTEGER NOT NULL,
+            files INTEGER NOT NULL,
+            bytes INTEGER NOT NULL,
+            PRIMARY KEY (repo_id, name)
+        )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_repo_languages_name
+            ON repo_languages (name)
+        """,
+        """
+        INSERT OR REPLACE INTO repo_languages (repo_id, name, code, files, bytes)
+        SELECT s.repo_id,
+               json_extract(lang.value, '$.name'),
+               coalesce(sum(CAST(json_extract(lang.value, '$.code') AS INTEGER)), 0),
+               coalesce(sum(CAST(json_extract(lang.value, '$.files') AS INTEGER)), 0),
+               coalesce(sum(CAST(coalesce(json_extract(lang.value, '$.bytes'), 0) AS INTEGER)), 0)
+        FROM repo_snapshots s
+        JOIN (
+            SELECT repo_id, max(id) AS id
+            FROM repo_snapshots
+            GROUP BY repo_id
+        ) latest ON latest.id = s.id,
+             json_each(s.languages) AS lang
+        WHERE json_extract(lang.value, '$.name') IS NOT NULL
+        GROUP BY s.repo_id, json_extract(lang.value, '$.name')
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS repo_activity (
+            repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+            day TEXT NOT NULL,
+            commits INTEGER NOT NULL,
+            PRIMARY KEY (repo_id, day)
+        )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS ix_repo_activity_day
+            ON repo_activity (day)
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS dashboard_activity (
+            day TEXT PRIMARY KEY,
+            commits INTEGER NOT NULL
+        )
+        """,
+        """
+        INSERT OR REPLACE INTO repo_activity (repo_id, day, commits)
+        SELECT t.repo_id,
+               json_extract(activity.value, '$.day'),
+               coalesce(sum(CAST(json_extract(activity.value, '$.commits') AS INTEGER)), 0)
+        FROM repo_trends t,
+             json_each(coalesce(t.activity, '[]')) AS activity
+        WHERE json_extract(activity.value, '$.day') IS NOT NULL
+        GROUP BY t.repo_id, json_extract(activity.value, '$.day')
+        """,
+        """
+        INSERT INTO dashboard_activity (day, commits)
+        SELECT a.day, sum(a.commits)
+        FROM repo_activity a
+        JOIN repo_trends t ON t.repo_id = a.repo_id
+        JOIN repos r ON r.id = t.repo_id AND r.commit_sha = t.commit_sha
+        GROUP BY a.day
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS language_totals (
+            name TEXT PRIMARY KEY,
+            code_lines INTEGER NOT NULL,
+            files INTEGER NOT NULL,
+            bytes INTEGER NOT NULL,
+            repos INTEGER NOT NULL
+        )
+        """,
+        """
+        INSERT INTO language_totals (name, code_lines, files, bytes, repos)
+        SELECT l.name, sum(l.code), sum(l.files), sum(l.bytes), count(DISTINCT l.repo_id)
+        FROM repo_languages l
+        JOIN repos r ON r.id = l.repo_id
+        JOIN repo_snapshots s
+            ON s.repo_id = l.repo_id AND s.commit_sha = r.commit_sha
+        GROUP BY l.name
+        """,
+        # Previous builds could stall large fetches at the 300s inactivity
+        # watchdog and then lose the temporary pack on retry. Those errors are
+        # stale under the current transfer limits; queue them for a fresh try.
+        """
+        UPDATE repos
+        SET status = 'pending',
+            consecutive_failures = 0,
+            error_message = NULL
+        WHERE status = 'error'
+          AND error_message IN ('同步超时，稍后自动重试', '磁盘空间不足，请清理后重试')
         """,
     ),
 }

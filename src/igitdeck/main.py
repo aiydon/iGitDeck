@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -30,6 +31,16 @@ logger = logging.getLogger(__name__)
 
 # Heavy repositories can take minutes; a small pool keeps the rest moving.
 INSIGHTS_WARMUP_CONCURRENCY = 3
+
+
+class _ApiGZipMiddleware(GZipMiddleware):
+    """Compress JSON/static responses; never CPU-compress git pack streams."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") == "http" and scope.get("path", "").startswith("/git/"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None, *, with_logging: bool = True) -> FastAPI:
@@ -84,6 +95,7 @@ def create_app(settings: Settings | None = None, *, with_logging: bool = True) -
         lifespan=lifespan,
     )
     app.state.container = container
+    app.add_middleware(_ApiGZipMiddleware, minimum_size=1024)
     install_error_handlers(app)
     app.include_router(repos.router)
     app.include_router(dashboard.router)

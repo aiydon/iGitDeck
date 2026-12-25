@@ -7,6 +7,7 @@ from igitdeck.db.database import Database
 from igitdeck.languages import decode_many, encode_many
 from igitdeck.models.dashboard import LanguageTotal
 from igitdeck.models.repo import RepoStats, SnapshotRecord
+from igitdeck.repositories.aggregates import add_repo_languages, subtract_repo_languages
 from igitdeck.repositories.sql import LATEST_SNAPSHOT_IDS
 
 
@@ -32,6 +33,23 @@ class StatsRepository:
         """
         languages = encode_many(stats.languages)
         with self.db.transaction() as connection:
+            current = connection.execute(
+                """
+                SELECT r.commit_sha AS repo_commit, s.commit_sha AS snapshot_commit
+                FROM repos r
+                LEFT JOIN repo_snapshots s ON s.repo_id = r.id
+                WHERE r.id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            old_matched = (
+                current is not None
+                and current["snapshot_commit"] is not None
+                and current["snapshot_commit"] == current["repo_commit"]
+            )
+            new_matched = current is not None and stats.commit_sha == current["repo_commit"]
+            if old_matched:
+                subtract_repo_languages(connection, repo_id)
             cursor = connection.execute(
                 """
                 INSERT INTO repo_snapshots (
@@ -56,6 +74,29 @@ class StatsRepository:
                 "DELETE FROM repo_snapshots WHERE repo_id = ? AND id != ?",
                 (repo_id, cursor.lastrowid),
             )
+            connection.execute("DELETE FROM repo_languages WHERE repo_id = ?", (repo_id,))
+            connection.executemany(
+                """
+                INSERT INTO repo_languages (repo_id, name, code, files, bytes)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(repo_id, name) DO UPDATE SET
+                    code = excluded.code,
+                    files = excluded.files,
+                    bytes = excluded.bytes
+                """,
+                [
+                    (
+                        repo_id,
+                        language.name,
+                        language.code,
+                        language.files,
+                        language.bytes,
+                    )
+                    for language in stats.languages
+                ],
+            )
+            if new_matched:
+                add_repo_languages(connection, repo_id)
 
     def update_disk_bytes(self, repo_id: int, commit_sha: str, disk_bytes: int) -> None:
         with self.db.transaction() as connection:
@@ -88,18 +129,14 @@ class StatsRepository:
     def language_totals(self) -> list[LanguageTotal]:
         with self.db.connection() as connection:
             rows = connection.execute(
-                f"""
+                """
                 SELECT
-                    json_extract(lang.value, '$.name') AS language,
-                    sum(json_extract(lang.value, '$.code')) AS code_lines,
-                    sum(json_extract(lang.value, '$.files')) AS files,
-                    sum(coalesce(json_extract(lang.value, '$.bytes'), 0)) AS bytes,
-                    count(DISTINCT s.repo_id) AS repos
-                FROM repo_snapshots s
-                JOIN repos r ON r.id = s.repo_id AND r.commit_sha = s.commit_sha
-                JOIN ({LATEST_SNAPSHOT_IDS}) latest ON latest.id = s.id,
-                     json_each(s.languages) AS lang
-                GROUP BY json_extract(lang.value, '$.name')
+                    name AS language,
+                    code_lines,
+                    files,
+                    bytes,
+                    repos
+                FROM language_totals
                 ORDER BY code_lines DESC, language
                 """
             ).fetchall()

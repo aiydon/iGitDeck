@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import date
 
 from pydantic import BaseModel
 
@@ -16,6 +17,7 @@ from igitdeck.models.repo import (
     RepoLineTrend,
     TrendPoint,
 )
+from igitdeck.repositories.aggregates import add_repo_activity, subtract_repo_activity
 
 
 class TrendRepository:
@@ -42,6 +44,22 @@ class TrendRepository:
             )
 
         with self.db.transaction() as connection:
+            owner = connection.execute(
+                """
+                SELECT t.commit_sha AS trend_commit, r.commit_sha AS repo_commit
+                FROM repos r
+                LEFT JOIN repo_trends t ON t.repo_id = r.id
+                WHERE r.id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            old_matched = (
+                owner is not None
+                and owner["trend_commit"] is not None
+                and owner["trend_commit"] == owner["repo_commit"]
+            )
+            if old_matched:
+                subtract_repo_activity(connection, repo_id)
             connection.execute(
                 """
                 INSERT INTO repo_trends (
@@ -70,6 +88,17 @@ class TrendRepository:
                     format_version,
                 ),
             )
+            connection.execute("DELETE FROM repo_activity WHERE repo_id = ?", (repo_id,))
+            connection.executemany(
+                """
+                INSERT INTO repo_activity (repo_id, day, commits)
+                VALUES (?, ?, ?)
+                ON CONFLICT(repo_id, day) DO UPDATE SET commits = excluded.commits
+                """,
+                [(repo_id, day.day.isoformat(), day.commits) for day in activity],
+            )
+            if owner is not None and commit_sha == owner["repo_commit"]:
+                add_repo_activity(connection, repo_id)
 
     def get(self, repo_id: int) -> RepoLineTrend | None:
         with self.db.connection() as connection:
@@ -96,6 +125,19 @@ class TrendRepository:
                 """
             ).fetchall()
         return [self._record(row) for row in rows]
+
+    def activity_totals(self, start_day: date, end_day: date) -> dict[date, int]:
+        """Daily commits for the dashboard over the requested range."""
+        with self.db.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT day, commits
+                FROM dashboard_activity
+                WHERE day >= ? AND day <= ?
+                """,
+                (start_day.isoformat(), end_day.isoformat()),
+            ).fetchall()
+        return {date.fromisoformat(row["day"]): int(row["commits"]) for row in rows}
 
     @staticmethod
     def _record(row) -> RepoLineTrend:

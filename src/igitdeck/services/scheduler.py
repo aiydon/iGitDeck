@@ -55,22 +55,35 @@ class SyncScheduler:
                 raise
             except Exception:
                 logger.exception("scheduler tick failed")
-            await asyncio.sleep(self.poll_seconds)
+            waiter = getattr(self.coordinator, "wait_for_change", None)
+            if waiter is None:
+                await asyncio.sleep(self.poll_seconds)
+            else:
+                await waiter(self.poll_seconds)
 
-    async def tick(self) -> None:
+    async def tick(self) -> list[asyncio.Task[None]]:
         await self._fail_stale_syncs()
+        slots = min(
+            self.batch_size,
+            getattr(self.coordinator, "available_slots", self.batch_size),
+        )
+        if slots <= 0:
+            return []
         candidates = await asyncio.to_thread(self.repos.sync_candidates)
-        due = self.policy.due(candidates, now=utcnow(), limit=self.batch_size)
-        tasks = []
+        due = self.policy.due(candidates, now=utcnow(), limit=slots)
+        tasks: list[asyncio.Task[None]] = []
         for repo in due:
             task = self.coordinator.request(repo.id, SyncTrigger.SCHEDULED)
             if task is not None:
                 tasks.append(task)
         if not tasks:
-            return
+            return []
 
         logger.info("scheduler queued %s repositories", len(tasks))
-        await asyncio.gather(*tasks)
+        # Do not await here: long transfers would freeze stale-run recovery and
+        # leave the next due repository waiting behind the whole batch.
+        await asyncio.sleep(0)
+        return tasks
 
     async def _fail_stale_syncs(self) -> None:
         now = utcnow()

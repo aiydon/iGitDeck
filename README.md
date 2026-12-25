@@ -35,7 +35,7 @@ make run       # uvicorn，监听 .env 中的 IGD_HOST:IGD_PORT
 ## 功能
 
 - **自动发现**：独立爬虫进程抓取 GitHub Trending，通过 `POST /api/repos` 加入同步列表；也支持页面手动添加（支持 GitLab 多级组，如 `openfoam/core/openfoam`）。
-- **镜像同步**：按 `平台/owner/repo` 落盘为 bare 镜像；定时 fetch、更新默认分支。同仓库互斥，失败按指数退避重试。同步时创建临时 worktree 供 scc 与 README 发现使用，完成后立即删除，磁盘上只保留 bare 镜像；默认分支提交未变化时跳过检出与 scc，只刷新同步时间与磁盘占用。
+- **镜像同步**：按 `平台/owner/repo` 落盘为 bare 镜像；定时同步、更新默认分支。同仓库互斥，失败按指数退避重试。每次先用一次 `ls-remote` 比较远端与本地引用，完全一致时跳过 `git fetch`；提交未变化时跳过检出与 scc，只刷新同步时间与磁盘占用。检出默认临时删除，开启 `IGD_KEEP_WORKTREES` 后保留并增量更新以加快后续同步（`make compact` 可清理）。
 - **资源保护**：git 以低优先级（`ionice`/`nice`）运行并限制打包线程与内存窗口；剩余磁盘低于 `IGD_MIN_FREE_DISK_MB` 时拒绝启动同步，传输中跌破阈值会立即中止；失败重试前清理临时 pack 与残留 `.keep`，避免重复 pack 累积。
 - **代码统计**：`scc --format json --percent` 统计代码/注释/空行/文件数，并记录镜像磁盘占用。
 - **语言口径**：所有可视化都统计 scc 报告的全部语言（含 JSON/YAML/TOML/CSV 与 Markdown），不再按编程/标记过滤；总览、详情、列表与语言筛选使用同一集合。百分比按字节加权并归一到 100%，`category` 只用于详情里的「配置 / 文档」标签，不参与过滤。
@@ -196,7 +196,8 @@ data/
 - 仓库列表的事实来源是 SQLite，不是配置文件。
 - 统计快照、同步运行日志都在数据库中；磁盘占用与派生字段实时计算。
 - 进程日志写入 `<IGD_DATA_DIR>/logs/`（Web 为 `igideck.log`，爬虫与运维命令各用独立文件），超过 `IGD_LOG_MAX_BYTES` 后压缩为带时间戳的 `.gz`，仅保留最近 `IGD_LOG_BACKUPS` 份。
-- bare 镜像是对外 clone 与所有读取（README、raw 文件、提交、树图、洞察）的唯一事实来源；worktree 只在同步期间临时创建并立即删除。
+- bare 镜像是对外 clone 与所有读取（README、raw 文件、提交、树图、洞察）的唯一事实来源；worktree 默认只在同步期间临时创建并立即删除，开启 `IGD_KEEP_WORKTREES` 时保留用于增量同步。
+- 总览/状态/筛选使用规范化的 `repo_languages`、`repo_activity` 与物化聚合表；`/api/overview` 只读取数百行汇总，不再解析所有仓库的趋势 JSON。
 - 所有从 HTTP 参数拼出的路径都会 `resolve()` 后校验仍在仓库根内。
 
 ### 核心表
@@ -233,7 +234,8 @@ data/
 | `IGD_SYNC_INTERVAL_MINUTES` | `60` | 就绪仓库刷新周期 |
 | `IGD_SYNC_RETRY_BASE_MINUTES` / `_MAX_MINUTES` | `5` / `120` | 失败重试指数退避与上限 |
 | `IGD_GIT_TIMEOUT_SECONDS` | `3600` | 单条 git 命令硬上限 |
-| `IGD_GIT_IDLE_TIMEOUT_SECONDS` | `300` | 流式 clone/fetch 无进展多久后中止；只要持续有传输进度，大仓库可以一直跑到完成 |
+| `IGD_GIT_IDLE_TIMEOUT_SECONDS` | `1800` | 流式 clone/fetch 无进展多久后中止；慢盘本地合并可能静默数分钟，大仓库仍需要足够窗口 |
+| `IGD_KEEP_WORKTREES` | `false` | 同步后保留检出目录，后续同步增量更新；开启更快但多占磁盘 |
 | `IGD_MIN_FREE_DISK_MB` | `2048` | 剩余磁盘低于该值（MiB）时拒绝启动同步，并在传输中中止 git，防止写满磁盘 |
 | `IGD_GIT_HTTP_CONCURRENCY` | `4` | upload-pack 并发上限 |
 | `IGD_GIT_HTTP_TIMEOUT_SECONDS` | `1800` | upload-pack 超时 |

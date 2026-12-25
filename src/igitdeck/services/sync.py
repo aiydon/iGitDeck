@@ -11,7 +11,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 
 from igitdeck.clock import from_epoch, utcnow
-from igitdeck.git import GitClient, GitCommandError
+from igitdeck.git import GitClient, GitCommandError, RemoteRefs
 from igitdeck.models.repo import RepoIdentity, RepoRecord, RepoStats, RepoStatus
 from igitdeck.models.sync import SyncPhase, SyncRunStatus, SyncTrigger
 from igitdeck.paths import StoragePaths
@@ -83,6 +83,7 @@ class SyncService:
         trends: TrendService,
         progress: ProgressTracker,
         min_free_disk_bytes: int = 0,
+        keep_worktrees: bool = False,
     ) -> None:
         self.repos = repos
         self.stats = stats
@@ -95,6 +96,7 @@ class SyncService:
         self.trends = trends
         self.progress = progress
         self.min_free_disk_bytes = min_free_disk_bytes
+        self.keep_worktrees = keep_worktrees
 
     def sync(self, repo_id: int, trigger: SyncTrigger) -> None:
         repo = self.repos.get(repo_id)
@@ -135,12 +137,14 @@ class SyncService:
                 return
             self.progress.update(repo_id, phase=SyncPhase.WORKTREE, percent=94)
             self._refresh_worktree(mirror)
-            worktree_ready = True
+            worktree_ready = not self.keep_worktrees
             self.progress.update(repo_id, phase=SyncPhase.ANALYZING, percent=96)
             capture = self._capture(repo, mirror)
-            # The checkout was only needed for scc and README discovery; drop it
-            # before persisting so mirrors do not keep a second copy of the tree.
-            self._discard_worktree(mirror)
+            # README and scc need a checkout; keeping it lets the next sync
+            # update incrementally instead of extracting and deleting the whole
+            # tree on slow disks.
+            if not self.keep_worktrees:
+                self._discard_worktree(mirror)
             worktree_ready = False
             self.progress.update(repo_id, phase=SyncPhase.ANALYZING, percent=99)
 
@@ -204,20 +208,26 @@ class SyncService:
             # `maintenance compact` so a sync worker never blocks on gc.
             self._cleanup_before_fetch(bare)
             phase = SyncPhase.FETCHING
-            self.progress.update(repo.id, phase=phase, percent=1, detail="抓取更新")
+            self.progress.update(repo.id, phase=phase, percent=1, detail="检查更新")
 
         callback = lambda raw, percent: self._report_git(  # noqa: E731
             repo.id, phase, raw, percent
         )
-        branch = self._resolve_default_branch(repo, bare)
-
-        # Pull the default branch first: if the full mirror fetch is interrupted,
-        # this ref is kept and the retry negotiates from it instead of starting over.
-        if not self.git.has_ref(bare, f"refs/heads/{branch}"):
-            self.progress.update(repo.id, phase=phase, percent=1, detail="抓取默认分支")
-            self.git.fetch_ref(bare, branch, on_progress=callback)
-
-        self.git.fetch(bare, on_progress=callback)
+        remote = self.git.remote_refs(repo.url)
+        branch = self._resolve_default_branch(repo, bare, remote)
+        branch_ref = f"refs/heads/{branch}"
+        fetch_needed = first_attempt or branch_ref not in remote.refs
+        if not fetch_needed:
+            # One ls-remote already tells whether any served ref moved; avoiding
+            # a full fetch keeps unchanged repositories at network round-trip cost.
+            fetch_needed = self.git.local_refs(bare) != remote.refs
+        if fetch_needed:
+            # Pull the default branch first on a fresh mirror: if the full fetch
+            # is interrupted, this ref is kept and the retry negotiates from it.
+            if not self.git.has_ref(bare, branch_ref):
+                self.progress.update(repo.id, phase=phase, percent=1, detail="抓取默认分支")
+                self.git.fetch_ref(bare, branch, on_progress=callback)
+            self.git.fetch(bare, on_progress=callback)
         self.progress.update(repo.id, phase=phase, percent=92)
 
         self.git.set_default_branch(bare, branch)
@@ -324,14 +334,12 @@ class SyncService:
         scaled, label = scale_git_progress(git_phase, percent)
         self.progress.update(repo_id, phase=phase, percent=scaled, detail=label)
 
-    def _resolve_default_branch(self, repo: RepoRecord, bare: Path) -> str:
-        branch: str | None = None
-        try:
-            branch = self.git.remote_default_branch(repo.url)
-        except GitCommandError as exc:
-            logger.debug("remote HEAD lookup failed for %s: %s", repo.name, exc)
-        if branch is None:
-            branch = self.git.local_default_branch(bare)
+    def _resolve_default_branch(self, repo: RepoRecord, bare: Path, remote: RemoteRefs) -> str:
+        if remote.branch:
+            return remote.branch
+        if repo.default_branch:
+            return repo.default_branch
+        branch = self.git.local_default_branch(bare)
         if branch is None:
             raise RuntimeError("无法确定仓库默认分支")
         return branch
