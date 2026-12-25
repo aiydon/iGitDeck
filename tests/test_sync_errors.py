@@ -15,6 +15,7 @@ from igitdeck.services.sync_errors import describe_sync_error
         ("fatal: repository 'https://github.com/x/y/' not found", "不存在"),
         ("fatal: '/srv/repos/a' does not appear to be a git repository", "不存在"),
         ("fatal: No space left on device", "磁盘空间不足"),
+        ("git fetch 磁盘剩余空间不足", "磁盘空间不足"),
         ("fatal: Authentication failed for 'https://github.com/x/y/'", "权限"),
     ],
 )

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from igitdeck.models.dashboard import FilterOptions
-from igitdeck.models.errors import PathOutsideRepo, RepoNotFound
+from igitdeck.models.errors import RepoFileNotFound, RepoNotFound
 from igitdeck.models.repo import (
     LanguageStat,
     Platform,
@@ -19,7 +19,7 @@ from igitdeck.models.repo import (
 )
 from igitdeck.repositories.trends import TrendRepository
 from igitdeck.services.container import Container
-from igitdeck.services.files import FileService
+from igitdeck.services.trends import INSIGHTS_VERSION
 
 NOW = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
 
@@ -54,7 +54,7 @@ def stats(
 
 
 @pytest.fixture
-def seeded(container: Container):
+def seeded(container: Container, make_git_repo, git):
     catalog = container.catalog
     click = catalog.add(
         "https://github.com/pallets/click",
@@ -80,24 +80,26 @@ def seeded(container: Container):
         description="Other platform",
     )
 
-    click_worktree = container.paths.worktree(Platform.GITHUB, click.repo.owner, click.repo.name)
-    click_worktree.mkdir(parents=True)
-    (click_worktree / "README.md").write_text(
-        "# Click\n\nunique-readme-token\n\n[guide](docs/guide.md)\n",
-        encoding="utf-8",
+    click_source = make_git_repo(
+        {
+            "README.md": "# Click\n\nunique-readme-token\n\n[guide](docs/guide.md)\n",
+            "docs/guide.md": "guide",
+        }
     )
-    (click_worktree / "docs").mkdir()
-    (click_worktree / "docs/guide.md").write_text("guide", encoding="utf-8")
+    click_sha = git(click_source, "rev-parse", "HEAD").strip()
+    click_bare = container.paths.bare_repo(Platform.GITHUB, click.repo.owner, click.repo.name)
+    click_bare.parent.mkdir(parents=True, exist_ok=True)
+    git(click_source, "clone", "--bare", "-q", ".", str(click_bare))
 
     container.stats.add_snapshot(
         click.repo.id,
-        stats(code=100, disk=1500, language="Python", captured_at=NOW, sha="a" * 40),
+        stats(code=100, disk=1500, language="Python", captured_at=NOW, sha=click_sha),
     )
     container.repos.mark_success(
         click.repo.id,
         synced_at=NOW,
         default_branch="main",
-        commit_sha="a" * 40,
+        commit_sha=click_sha,
         last_commit_at=NOW - timedelta(days=1),
         readme_path="README.md",
         readme_text="unique-readme-token",
@@ -121,6 +123,7 @@ def seeded(container: Container):
 
     return {
         "click": click.repo,
+        "click_sha": click_sha,
         "is": is_repo.repo,
         "gitlab": gitlab.repo,
         "catalog": catalog,
@@ -190,23 +193,36 @@ def test_detail_renders_readme_trend_and_stats(seeded, container: Container) -> 
     assert detail.readme.path == "README.md"
     assert 'href="/api/repos/' in detail.readme.html
     assert "docs/guide.md" in detail.readme.html
-    assert detail.trend == []
+    click_sha = seeded["click_sha"]
+    # First detail view warms insights from the mirror commit.
+    assert detail.trend and detail.trend[-1].commit_sha == click_sha
     # Fixture disables auto-sync, so no next run is advertised.
     assert detail.next_sync_at is None
 
     trend_repository = TrendRepository(container.db)
-    point = TrendPoint(committed_at=NOW, commit_sha="a" * 40, lines=123)
-    trend_repository.save(click.id, commit_sha="a" * 40, points=[point])
+    point = TrendPoint(committed_at=NOW, commit_sha=click_sha, lines=123)
+    trend_repository.save(
+        click.id,
+        commit_sha=click_sha,
+        points=[point],
+        format_version=INSIGHTS_VERSION,
+    )
     with_trend = catalog.detail(click.id)
     assert with_trend.trend == [point]
 
-    trend_repository.save(click.id, commit_sha="c" * 40, points=[point])
-    assert catalog.detail(click.id).trend == []
+    trend_repository.save(
+        click.id,
+        commit_sha="c" * 40,
+        points=[point],
+        format_version=INSIGHTS_VERSION,
+    )
+    assert catalog.detail(click.id).trend != [point]
 
-    file_service = FileService(container.repos, container.paths)
-    assert file_service.resolve(click.id, "README.md").is_file()
-    with pytest.raises(PathOutsideRepo):
-        file_service.resolve(click.id, "../igiddeck.db")
+    content, media_type = container.files.read(click.id, "README.md")
+    assert content.startswith(b"# Click")
+    assert media_type.startswith("text/plain")
+    with pytest.raises(RepoFileNotFound):
+        container.files.read(click.id, "../igiddeck.db")
 
 
 def test_dashboard_overview(seeded, container: Container) -> None:
@@ -226,10 +242,10 @@ def test_dashboard_overview(seeded, container: Container) -> None:
 def test_operator_delete_removes_database_and_disk(seeded, container: Container) -> None:
     click = seeded["click"]
     bare = container.paths.bare_repo(click.platform, click.owner, click.name)
-    bare.mkdir(parents=True)
+    bare.mkdir(parents=True, exist_ok=True)
     (bare / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     worktree = container.paths.worktree(click.platform, click.owner, click.name)
-    assert worktree.is_dir()
+    worktree.mkdir(parents=True)
 
     seeded["catalog"].delete(click.id)
 

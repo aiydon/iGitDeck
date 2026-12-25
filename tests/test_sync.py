@@ -65,7 +65,8 @@ def test_sync_clones_updates_and_indexes(
     bare = container.paths.bare_repo(synced.platform, synced.owner, synced.name)
     worktree = container.paths.worktree(synced.platform, synced.owner, synced.name)
     assert (bare / "HEAD").is_file()
-    assert (worktree / "app.py").read_text(encoding="utf-8") == "print('one')\n"
+    assert not worktree.exists()
+    assert container.files.read(record.id, "app.py")[0] == b"print('one')\n"
 
     snapshot = container.stats.latest(record.id)
     assert snapshot is not None
@@ -95,16 +96,15 @@ def test_sync_clones_updates_and_indexes(
     git(source, "add", ".")
     git(source, "commit", "-qm", "update")
     second_commit = git(source, "rev-parse", "HEAD").strip()
-    (worktree / "stale.txt").write_text("stale", encoding="utf-8")
 
     container.sync.sync(record.id, SyncTrigger.SCHEDULED)
 
     updated = container.repos.get(record.id)
     assert updated is not None
     assert updated.status is RepoStatus.READY
-    assert (worktree / "app.py").read_text(encoding="utf-8").count("print") == 2
-    assert not (worktree / "stale.txt").exists()
-    assert (worktree / "new.txt").is_file()
+    assert container.files.read(record.id, "app.py")[0].count(b"print") == 2
+    assert container.files.read(record.id, "new.txt")[0] == b"new file"
+    assert not worktree.exists()
 
     detail = container.catalog.detail(record.id)
     assert len(detail.trend) == 2
@@ -248,3 +248,27 @@ def test_interrupted_first_fetch_resumes_instead_of_recloning(
     assert ready is not None
     assert ready.status is RepoStatus.READY
     assert (bare / "refs").is_dir()
+
+
+def test_sync_refuses_when_disk_space_is_low(
+    container: Container,
+    fake_collector: FakeStatsCollector,
+    make_git_repo,
+    repo_runs,
+) -> None:
+    source = make_git_repo({"README.md": "# demo\n"})
+    container.sync.collector = fake_collector
+    container.sync.min_free_disk_bytes = 10**18
+    record = add_local_repo(container, source, name="lowdisk")
+
+    container.sync.sync(record.id, SyncTrigger.MANUAL)
+
+    failed = container.repos.get(record.id)
+    assert failed is not None
+    assert failed.status is RepoStatus.ERROR
+    assert "磁盘空间不足" in (failed.error_message or "")
+    bare = container.paths.bare_repo(failed.platform, failed.owner, failed.name)
+    assert not bare.exists()
+    runs = repo_runs(record.id, 10)
+    assert len(runs) == 1
+    assert runs[0].status is SyncRunStatus.FAILED

@@ -6,7 +6,6 @@ import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Response
-from fastapi.responses import FileResponse
 
 from igitdeck.api.deps import CatalogDep, ContainerDep, FilesDep
 from igitdeck.models.repo import (
@@ -21,7 +20,6 @@ from igitdeck.models.repo import (
 )
 from igitdeck.models.sync import SyncTrigger
 from igitdeck.models.tree import RepoTree
-from igitdeck.services.files import FileService
 from igitdeck.urls import REPOS_API_PREFIX
 
 router = APIRouter(prefix=REPOS_API_PREFIX, tags=["repositories"])
@@ -94,12 +92,12 @@ def get_tree(repo_id: RepoId, container: ContainerDep) -> RepoTree:
     return container.tree.build(record)
 
 
-@router.get("/{repo_id}/raw/{file_path:path}", response_class=FileResponse)
-def raw_file(repo_id: RepoId, file_path: str, files: FilesDep) -> FileResponse:
-    target = files.resolve(repo_id, file_path)
-    return FileResponse(
-        target,
-        media_type=FileService.media_type(target),
+@router.get("/{repo_id}/raw/{file_path:path}")
+def raw_file(repo_id: RepoId, file_path: str, files: FilesDep) -> Response:
+    content, media_type = files.read(repo_id, file_path)
+    return Response(
+        content=content,
+        media_type=media_type,
         headers={
             "Cache-Control": "no-cache",
             "Content-Security-Policy": "sandbox; default-src 'none'",

@@ -30,7 +30,7 @@ _MISSING_HINTS = (
     "not appear to be a git repository",
     "could not read from remote",
 )
-_SPACE_HINTS = ("no space left", "disk quota")
+_SPACE_HINTS = ("no space left", "disk quota", "磁盘空间", "磁盘剩余空间")
 _AUTH_HINTS = ("authentication", "permission denied", "access denied", "403")
 
 

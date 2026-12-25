@@ -33,7 +33,7 @@ class Settings(BaseModel):
 
     # Sync scheduling
     auto_sync: bool = True
-    sync_concurrency: int = Field(4, ge=1, le=32)
+    sync_concurrency: int = Field(2, ge=1, le=32)
     sync_interval_minutes: int = Field(60, ge=1)
     sync_retry_base_minutes: int = Field(5, ge=1)
     sync_retry_max_minutes: int = Field(120, ge=1)
@@ -45,6 +45,8 @@ class Settings(BaseModel):
     git_timeout_seconds: int = Field(3600, ge=10)
     # Streamed clone/fetch is aborted only when git stops reporting progress.
     git_idle_timeout_seconds: int = Field(300, ge=10)
+    # Refuse to start (or keep) a transfer when free disk space drops below this.
+    min_free_disk_mb: int = Field(2048, ge=0)
     git_http_concurrency: int = Field(4, ge=1, le=64)
     git_http_timeout_seconds: int = Field(1800, ge=10)
     git_http_max_request_bytes: int = Field(8 * 1024 * 1024, ge=1024)

@@ -85,15 +85,17 @@ def build_container(settings: Settings) -> Container:
         max_bytes=settings.readme_max_bytes,
         index_max_chars=settings.readme_index_max_chars,
     )
-    files = FileService(repos, paths)
     metadata = MetadataClient(
         enabled=settings.fetch_metadata,
         timeout_seconds=settings.metadata_timeout_seconds,
     )
+    min_free_bytes = settings.min_free_disk_mb * 1024 * 1024
     git = GitClient(
         settings.git_timeout_seconds,
         idle_timeout_seconds=settings.git_idle_timeout_seconds,
+        min_free_bytes=min_free_bytes,
     )
+    files = FileService(repos, paths, git)
     policy = SyncPolicy(
         interval_seconds=settings.sync_interval_minutes * 60,
         retry_base_seconds=settings.sync_retry_base_minutes * 60,
@@ -115,6 +117,7 @@ def build_container(settings: Settings) -> Container:
         metadata=metadata,
         trends=trends,
         progress=progress,
+        min_free_disk_bytes=min_free_bytes,
     )
     coordinator = SyncCoordinator(sync, settings.sync_concurrency, progress)
     scheduler = SyncScheduler(
@@ -131,6 +134,7 @@ def build_container(settings: Settings) -> Container:
         stats=stats,
         readme=readme,
         paths=paths,
+        git=git,
         metadata=metadata,
         trends=trends,
         progress=progress,

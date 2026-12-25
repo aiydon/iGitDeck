@@ -112,7 +112,9 @@ class ReadmeService:
         resolved = resolve_under(tree, path)
         if not resolved.is_file():
             raise RepoFileNotFound(path)
-        raw = self._read_bytes(resolved, path)
+        return self.render_bytes(self._read_bytes(resolved, path), path, repo_id)
+
+    def render_bytes(self, raw: bytes, path: str, repo_id: int) -> ReadmeView:
         text = raw.decode("utf-8", errors="replace")
         if not _is_markdown(path):
             body = f'<pre class="readme-plain">{html.escape(text)}</pre>'

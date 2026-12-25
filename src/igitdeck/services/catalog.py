@@ -7,13 +7,12 @@ import shutil
 from pathlib import Path
 
 from igitdeck.clock import utcnow
+from igitdeck.git import GitClient, GitCommandError
 from igitdeck.models.dashboard import Facet, FilterOptions
 from igitdeck.models.errors import (
     DomainError,
     InvalidRepoUrl,
-    PathOutsideRepo,
     RepoAlreadyExists,
-    RepoFileNotFound,
     RepoNotFound,
 )
 from igitdeck.models.repo import (
@@ -56,6 +55,7 @@ class CatalogService:
         stats: StatsRepository,
         readme: ReadmeService,
         paths: StoragePaths,
+        git: GitClient,
         metadata: MetadataClient,
         trends: TrendService,
         progress: ProgressTracker,
@@ -67,6 +67,7 @@ class CatalogService:
         self.stats = stats
         self.readme = readme
         self.paths = paths
+        self.git = git
         self.metadata = metadata
         self.trends = trends
         self.progress = progress
@@ -172,11 +173,16 @@ class CatalogService:
         stats = self._current_stats(record)
         readme_view = None
         if record.readme_path:
-            worktree = self.paths.worktree(record.platform, record.owner, record.name)
-            try:
-                readme_view = self.readme.render(worktree, record.readme_path, record.id)
-            except (RepoFileNotFound, PathOutsideRepo, OSError) as exc:
-                logger.debug("README unavailable for repo %s: %s", repo_id, exc)
+            ref = record.commit_sha or record.default_branch
+            bare = self.paths.bare_repo(record.platform, record.owner, record.name)
+            if ref is not None and bare.is_dir():
+                try:
+                    raw = self.git.read_blob(
+                        bare, ref, record.readme_path, max_bytes=self.readme.max_bytes
+                    )
+                    readme_view = self.readme.render_bytes(raw, record.readme_path, record.id)
+                except (GitCommandError, OSError) as exc:
+                    logger.debug("README unavailable for repo %s: %s", repo_id, exc)
 
         insights = self._insights(record, stats)
         return RepoDetail(

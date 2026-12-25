@@ -82,6 +82,7 @@ class SyncService:
         metadata: MetadataClient,
         trends: TrendService,
         progress: ProgressTracker,
+        min_free_disk_bytes: int = 0,
     ) -> None:
         self.repos = repos
         self.stats = stats
@@ -93,6 +94,7 @@ class SyncService:
         self.metadata = metadata
         self.trends = trends
         self.progress = progress
+        self.min_free_disk_bytes = min_free_disk_bytes
 
     def sync(self, repo_id: int, trigger: SyncTrigger) -> None:
         repo = self.repos.get(repo_id)
@@ -106,14 +108,19 @@ class SyncService:
         run_id = self.runs.start(repo_id, trigger=trigger, started_at=started_at)
         self.repos.mark_syncing(repo_id, started_at)
         commit_sha: str | None = None
+        mirror: _Mirror | None = None
 
         try:
+            self._ensure_disk_space()
             mirror = self._update_bare(repo)
             commit_sha = mirror.commit_sha
             self.progress.update(repo_id, phase=SyncPhase.WORKTREE, percent=94)
             self._refresh_worktree(mirror)
             self.progress.update(repo_id, phase=SyncPhase.ANALYZING, percent=96)
             capture = self._capture(repo, mirror)
+            # The checkout was only needed for scc and README discovery; drop it
+            # before persisting so mirrors do not keep a second copy of the tree.
+            self._discard_worktree(mirror)
             self.progress.update(repo_id, phase=SyncPhase.ANALYZING, percent=99)
 
             self._persist(repo_id, capture)
@@ -143,8 +150,13 @@ class SyncService:
                 capture.stats.code_lines,
             )
         except Exception as exc:  # every failure belongs in the run log
+            if mirror is not None:
+                self._discard_worktree(mirror)
+            self._cleanup_after_failure(repo)
             self._record_failure(repo, run_id, commit_sha, exc)
         finally:
+            if mirror is not None:
+                self._discard_worktree(mirror)
             self.progress.clear(repo_id)
 
     def _update_bare(self, repo: RepoRecord) -> _Mirror:
@@ -165,6 +177,10 @@ class SyncService:
             self.progress.update(repo.id, phase=phase, percent=1, detail="初始化镜像")
             self.git.init_mirror(repo.url, bare)
         else:
+            # A previous attempt may have been interrupted after git finalized a
+            # pack but before refs were updated; clean that debris before retrying
+            # so duplicate packs do not accumulate across retries.
+            self._cleanup_before_fetch(bare)
             phase = SyncPhase.FETCHING
             self.progress.update(repo.id, phase=phase, percent=1, detail="抓取更新")
 
@@ -175,7 +191,7 @@ class SyncService:
 
         # Pull the default branch first: if the full mirror fetch is interrupted,
         # this ref is kept and the retry negotiates from it instead of starting over.
-        if first_attempt and not self.git.has_ref(bare, f"refs/heads/{branch}"):
+        if not self.git.has_ref(bare, f"refs/heads/{branch}"):
             self.progress.update(repo.id, phase=phase, percent=1, detail="抓取默认分支")
             self.git.fetch_ref(bare, branch, on_progress=callback)
 
@@ -191,9 +207,8 @@ class SyncService:
         )
 
     def _capture(self, repo: RepoRecord, mirror: _Mirror) -> _Capture:
-        collected = self.collector.collect(
-            mirror.worktree, disk_roots=[mirror.bare, mirror.worktree]
-        )
+        # Only the bare mirror is kept on disk; the checkout is temporary.
+        collected = self.collector.collect(mirror.worktree, disk_roots=[mirror.bare])
         readme = self.readme.inspect(mirror.worktree)
         description = repo.description or self.metadata.fetch_description(
             RepoIdentity(
@@ -271,6 +286,48 @@ class SyncService:
         if branch is None:
             raise RuntimeError("无法确定仓库默认分支")
         return branch
+
+    def _ensure_disk_space(self) -> None:
+        if self.min_free_disk_bytes and not self._disk_has_room():
+            raise RuntimeError("磁盘剩余空间不足，已跳过同步")
+
+    def _disk_has_room(self) -> bool:
+        try:
+            free = shutil.disk_usage(self.paths.root).free
+        except OSError:
+            return True
+        return free >= self.min_free_disk_bytes
+
+    def _cleanup_before_fetch(self, bare: Path) -> None:
+        self._remove_pack_debris(bare)
+
+    def _cleanup_after_failure(self, repo: RepoRecord) -> None:
+        bare = self.paths.bare_repo(repo.platform, repo.owner, repo.name)
+        if bare.is_dir():
+            self._remove_pack_debris(bare)
+
+    def _remove_pack_debris(self, bare: Path) -> None:
+        try:
+            removed_refs = self.git.prune_extra_refs(bare)
+            had_keep = self.git.clean_pack_garbage(bare)
+            if (had_keep or removed_refs) and self._disk_has_room():
+                self.git.gc(bare)
+        except Exception:
+            logger.exception("failed to clean pack debris in %s", bare)
+
+    def _discard_worktree(self, mirror: _Mirror) -> None:
+        worktree = mirror.worktree
+        if not worktree.exists():
+            return
+        try:
+            self.git.remove_worktree(mirror.bare, worktree)
+        except GitCommandError as exc:
+            logger.debug("git worktree remove failed for %s: %s", worktree, exc)
+            shutil.rmtree(worktree, ignore_errors=True)
+            try:
+                self.git.prune_worktrees(mirror.bare)
+            except GitCommandError:
+                logger.debug("worktree prune failed for %s", mirror.bare)
 
     def _refresh_worktree(self, mirror: _Mirror) -> None:
         worktree = mirror.worktree

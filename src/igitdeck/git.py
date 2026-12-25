@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -60,12 +61,35 @@ class CommitAuthor(BaseModel):
     author: str
 
 
+# Keep git's memory footprint small enough for a very modest host (2-4 GiB RAM):
+# a single packing thread, bounded delta windows and no auto-gc while we work.
+_GIT_CONFIG_OVERRIDES: tuple[tuple[str, str], ...] = (
+    ("pack.threads", "1"),
+    ("pack.windowMemory", "128m"),
+    ("core.packedGitLimit", "256m"),
+    ("core.packedGitWindowSize", "32m"),
+    ("core.deltaBaseCacheLimit", "64m"),
+    ("gc.auto", "0"),
+)
+
+
+def _low_priority_prefix() -> list[str]:
+    """Run heavy transfers at idle IO / low CPU priority so the host stays usable."""
+    prefix: list[str] = []
+    if ionice := shutil.which("ionice"):
+        prefix.extend([ionice, "-c", "3"])
+    if nice := shutil.which("nice"):
+        prefix.extend([nice, "-n", "10"])
+    return prefix
+
+
 class GitClient:
     def __init__(
         self,
         timeout_seconds: int,
         idle_timeout_seconds: int | None = None,
         binary: str = "git",
+        min_free_bytes: int = 0,
     ) -> None:
         self.timeout_seconds = timeout_seconds
         # Large mirrors legitimately spend hours transferring; what actually
@@ -73,12 +97,18 @@ class GitClient:
         # bounded by inactivity instead of wall-clock time alone.
         self.idle_timeout_seconds = idle_timeout_seconds
         self.binary = binary
+        # Streaming transfers are killed before they can fill the whole disk.
+        self.min_free_bytes = min_free_bytes
 
     @staticmethod
     def _environment() -> dict[str, str]:
         environment = os.environ.copy()
         environment["GIT_TERMINAL_PROMPT"] = "0"
         environment["LC_ALL"] = "C"
+        environment["GIT_CONFIG_COUNT"] = str(len(_GIT_CONFIG_OVERRIDES))
+        for index, (key, value) in enumerate(_GIT_CONFIG_OVERRIDES):
+            environment[f"GIT_CONFIG_KEY_{index}"] = key
+            environment[f"GIT_CONFIG_VALUE_{index}"] = value
         return environment
 
     def _command(self, args: list[str]) -> list[str]:
@@ -110,13 +140,19 @@ class GitClient:
             raise GitCommandError(f"git {args[0]} 失败: {detail[-2000:]}")
         return result
 
-    def _stream(self, args: list[str], on_progress: ProgressCallback) -> None:
+    def _stream(
+        self,
+        args: list[str],
+        on_progress: ProgressCallback,
+        *,
+        disk_path: Path | None = None,
+    ) -> None:
         """Run git with progress on stderr, reporting it as it arrives.
 
         stderr is merged into stdout and read line by line. A watchdog kills the
-        process on inactivity (or the hard cap), which also unblocks the reader.
+        process on inactivity, the hard cap, or when free disk space gets too low.
         """
-        command = self._command(args)
+        command = [*_low_priority_prefix(), *self._command(args)]
         try:
             process = subprocess.Popen(
                 command,
@@ -132,6 +168,7 @@ class GitClient:
         stop = threading.Event()
         reason: list[str] = []
         last_activity = [time.monotonic()]
+        last_disk_check = [0.0]
 
         def watchdog() -> None:
             deadline = time.monotonic() + self.timeout_seconds
@@ -139,6 +176,20 @@ class GitClient:
                 if process.poll() is not None:
                     return
                 now = time.monotonic()
+                if (
+                    self.min_free_bytes
+                    and disk_path is not None
+                    and now - last_disk_check[0] >= 1.0
+                ):
+                    last_disk_check[0] = now
+                    try:
+                        free = shutil.disk_usage(disk_path).free
+                    except OSError:
+                        free = None
+                    if free is not None and free < self.min_free_bytes:
+                        reason.append("磁盘剩余空间不足")
+                        process.kill()
+                        return
                 if (
                     self.idle_timeout_seconds is not None
                     and now - last_activity[0] > self.idle_timeout_seconds
@@ -197,14 +248,14 @@ class GitClient:
         args.append("--progress" if on_progress else "--quiet")
         args.extend([url, str(destination)])
         if on_progress:
-            self._stream(args, on_progress)
+            self._stream(args, on_progress, disk_path=destination.parent)
         else:
             self._run(args)
 
     def init_mirror(self, url: str, bare: Path) -> None:
-        """Create an empty bare repository that mirrors all refs of `url`."""
+        """Create an empty bare repository that will mirror branches and tags."""
         self._run(["init", "--bare", "--quiet", str(bare)])
-        self._run(["--git-dir", str(bare), "remote", "add", "--mirror=fetch", "origin", url])
+        self._run(["--git-dir", str(bare), "remote", "add", "origin", url])
 
     def has_origin(self, bare: Path) -> bool:
         if not (bare / "config").is_file():
@@ -234,18 +285,83 @@ class GitClient:
             args.append("--progress")
         args.extend(["origin", f"+refs/heads/{branch}:refs/heads/{branch}"])
         if on_progress:
-            self._stream(args, on_progress)
+            self._stream(args, on_progress, disk_path=bare)
         else:
             self._run(args)
 
     def fetch(self, bare: Path, on_progress: ProgressCallback | None = None) -> None:
+        # Explicit refspecs keep pull-request / merge-request refs (and the old
+        # objects they pin) out of the mirror; only branches and tags are useful
+        # for cloning and code insight.
         args = ["--git-dir", str(bare), "fetch", "--prune"]
         args.append("--progress" if on_progress else "--quiet")
-        args.append("origin")
+        args.extend(
+            [
+                "origin",
+                "+refs/heads/*:refs/heads/*",
+                "+refs/tags/*:refs/tags/*",
+            ]
+        )
         if on_progress:
-            self._stream(args, on_progress)
+            self._stream(args, on_progress, disk_path=bare)
         else:
             self._run(args)
+
+    def prune_extra_refs(self, bare: Path) -> int:
+        """Delete refs outside `refs/heads/*` and `refs/tags/*`.
+
+        Older mirrors created with `--mirror=fetch` kept `refs/pull/*` or
+        `refs/merge-requests/*` alive, pinning large object graphs. Returns the
+        number of refs removed.
+        """
+        listed = self._run(["--git-dir", str(bare), "for-each-ref", "--format=%(refname)"])
+        extra = [
+            ref
+            for ref in listed.stdout.splitlines()
+            if ref and not ref.startswith(("refs/heads/", "refs/tags/"))
+        ]
+        if not extra:
+            return 0
+        payload = "".join(f"delete {ref}\n" for ref in extra)
+        try:
+            completed = subprocess.run(
+                self._command(["--git-dir", str(bare), "update-ref", "--stdin"]),
+                input=payload,
+                capture_output=True,
+                text=True,
+                timeout=min(self.timeout_seconds, 300),
+                env=self._environment(),
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise GitCommandError("清理引用超时") from exc
+        if completed.returncode != 0:
+            raise GitCommandError(f"清理引用失败: {completed.stderr.strip()[-500:]}")
+        return len(extra)
+
+    def clean_pack_garbage(self, bare: Path) -> bool:
+        """Remove interrupted-transfer temp packs and stale `.keep` markers.
+
+        Returns True when a `.keep` marker was removed: a finalized but
+        unreferenced pack may remain, so the caller can trigger `gc`.
+        """
+        pack_dir = bare / "objects" / "pack"
+        if not pack_dir.is_dir():
+            return False
+        had_keep = False
+        for entry in pack_dir.iterdir():
+            if not entry.is_file():
+                continue
+            if entry.name.startswith(("tmp_pack", "tmp_idx")):
+                entry.unlink(missing_ok=True)
+            elif entry.name.endswith(".keep"):
+                entry.unlink(missing_ok=True)
+                had_keep = True
+        return had_keep
+
+    def gc(self, bare: Path) -> None:
+        """Prune unreachable objects and consolidate packs into one."""
+        self._run(["--git-dir", str(bare), "gc", "--prune=now", "--quiet"])
 
     def remote_default_branch(self, url: str) -> str | None:
         result = self._run(["ls-remote", "--symref", url, "HEAD"])
@@ -272,6 +388,9 @@ class GitClient:
 
     def prune_worktrees(self, bare: Path) -> None:
         self._run(["--git-dir", str(bare), "worktree", "prune"])
+
+    def remove_worktree(self, bare: Path, worktree: Path) -> None:
+        self._run(["--git-dir", str(bare), "worktree", "remove", "--force", str(worktree)])
 
     def add_worktree(self, bare: Path, worktree: Path, commit: str) -> None:
         self._run(
@@ -440,6 +559,34 @@ class GitClient:
             if separator and count.isdigit():
                 total += int(count)
         return total
+
+    def read_blob(
+        self,
+        bare: Path,
+        ref: str,
+        path: str,
+        *,
+        max_bytes: int | None = None,
+    ) -> bytes:
+        """Read one file from a commit without needing a worktree checkout."""
+        spec = f"{ref}:{path}"
+        if max_bytes is not None:
+            size = self._run(["--git-dir", str(bare), "cat-file", "-s", spec]).stdout
+            if not size.isdigit() or int(size) > max_bytes:
+                raise GitCommandError("文件超过大小限制")
+        try:
+            completed = subprocess.run(
+                self._command(["--git-dir", str(bare), "cat-file", "blob", spec]),
+                capture_output=True,
+                timeout=min(self.timeout_seconds, 120),
+                env=self._environment(),
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise GitCommandError("读取文件超时") from exc
+        if completed.returncode != 0:
+            raise GitCommandError("读取文件失败")
+        return completed.stdout
 
     def tree_entries(self, bare: Path, ref: str) -> list[tuple[str, int]]:
         """Blob paths and byte sizes at `ref`, from one recursive `ls-tree` pass."""

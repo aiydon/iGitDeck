@@ -8,7 +8,7 @@ GitHub Trending ──HTTP──▶ 爬虫进程
                              ▼
 浏览器 ◀── React SPA ── FastAPI ──▶ SQLite (WAL)
                              │
-                             ├──▶ git clone/fetch + worktree
+                             ├──▶ git clone/fetch + 临时 worktree
                              ├──▶ scc 代码统计
                              └──▶ git http-backend（只读 smart HTTP）
 ```
@@ -35,11 +35,12 @@ make run       # uvicorn，监听 .env 中的 IGD_HOST:IGD_PORT
 ## 功能
 
 - **自动发现**：独立爬虫进程抓取 GitHub Trending，通过 `POST /api/repos` 加入同步列表；也支持页面手动添加（支持 GitLab 多级组，如 `openfoam/core/openfoam`）。
-- **镜像同步**：按 `平台/owner/repo` 落盘为 bare 镜像；定时 fetch、更新默认分支、刷新工作区。同仓库互斥，失败按指数退避重试。
-- **代码统计**：`scc --format json --percent` 统计代码/注释/空行/文件数，并记录镜像与工作区磁盘占用。
+- **镜像同步**：按 `平台/owner/repo` 落盘为 bare 镜像；定时 fetch、更新默认分支。同仓库互斥，失败按指数退避重试。同步时创建临时 worktree 供 scc 与 README 发现使用，完成后立即删除，磁盘上只保留 bare 镜像。
+- **资源保护**：git 以低优先级（`ionice`/`nice`）运行并限制打包线程与内存窗口；剩余磁盘低于 `IGD_MIN_FREE_DISK_MB` 时拒绝启动同步，传输中跌破阈值会立即中止；失败重试前清理临时 pack 与残留 `.keep`，避免重复 pack 累积。
+- **代码统计**：`scc --format json --percent` 统计代码/注释/空行/文件数，并记录镜像磁盘占用。
 - **语言口径**：所有可视化都统计 scc 报告的全部语言（含 JSON/YAML/TOML/CSV 与 Markdown），不再按编程/标记过滤；总览、详情、列表与语言筛选使用同一集合。百分比按字节加权并归一到 100%，`category` 只用于详情里的「配置 / 文档」标签，不参与过滤。
 - **检索**：SQLite FTS5 索引仓库名、owner、描述和 README 纯文本。
-- **README 预览**：Markdown 渲染、相对链接与图片重写、后端 HTML 清洗、raw 文件按仓库内路径安全读取。
+- **README 预览**：Markdown 渲染、相对链接与图片重写、后端 HTML 清洗、raw 文件直接从镜像提交的 git blob 读取（不依赖工作区）。
 - **只读 clone**：`git http-backend` 暴露 smart HTTP，`upload-pack` 有并发上限和超时。
 - **看板**：全局总览、状态分布、语言分布、仓库筛选/排序/分页；详情默认打开 README，另有“概览 / 结构 / 提交 / 趋势”四个 tab（各仓库同步历史不再进入详情，统一在同步页查看）。
 - **最近修改**：详情页展示默认分支最近 30 个提交（作者、时间、文件数、增删行数），页头直接显示最新一条；悬停某条提交可查看完整提交信息与正文。
@@ -149,7 +150,7 @@ src/igitdeck/
   db/                    # sqlite3 连接、WAL、FTS5 schema、原子迁移
   repositories/          # repos / snapshots / runs / trends 的 SQL + 共享片段
   services/
-    sync.py              # clone → fetch → worktree → scc → README → 快照
+    sync.py              # clone → fetch → 临时 worktree → scc → README → 快照
     coordinator.py       # 并发上限 + 同仓库互斥
     scheduler.py         # 到期选择与批次提交
     policy.py            # 定时/失败重试退避（纯函数）
@@ -189,13 +190,13 @@ scripts/install_scc.py   # 固定版本 scc 下载与校验
 data/
   igiddeck.db                 # SQLite（WAL）+ FTS5
   repos/<platform>/<owner>/<repo>.git
-  worktrees/<platform>/<owner>/<repo>/
+  worktrees/<platform>/<owner>/<repo>/   # 仅同步期间存在的临时检出
 ```
 
 - 仓库列表的事实来源是 SQLite，不是配置文件。
 - 统计快照、同步运行日志都在数据库中；磁盘占用与派生字段实时计算。
 - 进程日志写入 `<IGD_DATA_DIR>/logs/`（Web 为 `igideck.log`，爬虫与运维命令各用独立文件），超过 `IGD_LOG_MAX_BYTES` 后压缩为带时间戳的 `.gz`，仅保留最近 `IGD_LOG_BACKUPS` 份。
-- bare 镜像用于对外 clone；独立 worktree 用于 scc、README 与 raw 文件，两者共享对象库。
+- bare 镜像是对外 clone 与所有读取（README、raw 文件、提交、树图、洞察）的唯一事实来源；worktree 只在同步期间临时创建并立即删除。
 - 所有从 HTTP 参数拼出的路径都会 `resolve()` 后校验仍在仓库根内。
 
 ### 核心表
@@ -226,13 +227,14 @@ data/
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `IGD_HOST` / `IGD_PORT` | `0.0.0.0` / `8000` | Web 监听地址 |
-| `IGD_DATA_DIR` | `./data` | SQLite、镜像与工作区根目录 |
+| `IGD_DATA_DIR` | `./data` | SQLite、bare 镜像与日志根目录 |
 | `IGD_AUTO_SYNC` | `true` | 启动调度器并立即同步新仓库 |
-| `IGD_SYNC_CONCURRENCY` | `4` | 同时同步的仓库数上限 |
+| `IGD_SYNC_CONCURRENCY` | `2` | 同时同步的仓库数上限；低配主机建议 1–2 |
 | `IGD_SYNC_INTERVAL_MINUTES` | `60` | 就绪仓库刷新周期 |
 | `IGD_SYNC_RETRY_BASE_MINUTES` / `_MAX_MINUTES` | `5` / `120` | 失败重试指数退避与上限 |
 | `IGD_GIT_TIMEOUT_SECONDS` | `3600` | 单条 git 命令硬上限 |
 | `IGD_GIT_IDLE_TIMEOUT_SECONDS` | `300` | 流式 clone/fetch 无进展多久后中止；只要持续有传输进度，大仓库可以一直跑到完成 |
+| `IGD_MIN_FREE_DISK_MB` | `2048` | 剩余磁盘低于该值（MiB）时拒绝启动同步，并在传输中中止 git，防止写满磁盘 |
 | `IGD_GIT_HTTP_CONCURRENCY` | `4` | upload-pack 并发上限 |
 | `IGD_GIT_HTTP_TIMEOUT_SECONDS` | `1800` | upload-pack 超时 |
 | `IGD_GIT_HTTP_MAX_REQUEST_BYTES` | `8388608` | upload-pack 请求体（含解压后）上限，超出返回 413 |
@@ -261,14 +263,14 @@ data/
 | `GET` | `/api/repos/{id}` | 详情：最新统计、README、趋势、活跃度、最近提交 |
 | `GET` | `/api/repos/{id}/tree` | 目录体积树（按镜像提交的 git blob 大小，最多两层） |
 | `POST` | `/api/repos/{id}/sync` | 手动同步（202，重复触发返回 `queued=false`） |
-| `GET` | `/api/repos/{id}/raw/{path}` | 工作区内 raw 文件（README 图片/链接） |
+| `GET` | `/api/repos/{id}/raw/{path}` | 从镜像提交读取 raw 文件（README 图片/链接） |
 | `GET` | `/api/health` | 健康检查 |
 | `GET/POST` | `/git/{platform}/{owner}/{repo}/info/refs`、`/git-upload-pack` | 只读 smart HTTP |
 
 仓库删除**不提供 HTTP 接口**（内网无鉴权，任何访问者都能触发），只能由运维在主机上执行：
 
 ```bash
-make repo-remove REPO_ID=12          # 删除数据库记录、镜像与工作区
+make repo-remove REPO_ID=12          # 删除数据库记录与镜像
 make repo-remove REPO_ID=12 FORCE=1  # 正在同步时强制删除
 uv run python -m igitdeck.maintenance remove 12
 ```
