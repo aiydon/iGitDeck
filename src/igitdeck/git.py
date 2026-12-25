@@ -320,7 +320,7 @@ class GitClient:
         """
         result = self._run(
             ["ls-remote", "--symref", url],
-            timeout=min(self.timeout_seconds, 120),
+            timeout=min(self.timeout_seconds, 300),
         )
         branch: str | None = None
         refs: dict[str, str] = {}
