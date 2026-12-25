@@ -90,8 +90,12 @@ class GitClient:
         idle_timeout_seconds: int | None = None,
         binary: str = "git",
         min_free_bytes: int = 0,
+        gc_timeout_seconds: int | None = None,
     ) -> None:
         self.timeout_seconds = timeout_seconds
+        self.gc_timeout_seconds = (
+            timeout_seconds if gc_timeout_seconds is None else gc_timeout_seconds
+        )
         # Large mirrors legitimately spend hours transferring; what actually
         # indicates a problem is a stalled transfer, so streamed commands are
         # bounded by inactivity instead of wall-clock time alone.
@@ -114,21 +118,31 @@ class GitClient:
     def _command(self, args: list[str]) -> list[str]:
         return [self.binary, *args]
 
-    def _run(self, args: list[str], *, cwd: Path | None = None) -> GitResult:
+    def _run(
+        self,
+        args: list[str],
+        *,
+        cwd: Path | None = None,
+        low_priority: bool = False,
+        timeout: int | None = None,
+    ) -> GitResult:
         environment = self._environment()
         command = self._command(args)
+        if low_priority:
+            command = [*_low_priority_prefix(), *command]
+        effective_timeout = self.timeout_seconds if timeout is None else timeout
         try:
             completed = subprocess.run(
                 command,
                 cwd=cwd,
                 capture_output=True,
                 text=True,
-                timeout=self.timeout_seconds,
+                timeout=effective_timeout,
                 env=environment,
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
-            raise GitCommandError(f"git {args[0]} 超过 {self.timeout_seconds}s 未完成") from exc
+            raise GitCommandError(f"git {args[0]} 超过 {effective_timeout}s 未完成") from exc
         except FileNotFoundError as exc:
             raise GitCommandError("系统未安装 git") from exc
         result = GitResult(
@@ -364,7 +378,11 @@ class GitClient:
 
     def gc(self, bare: Path) -> None:
         """Prune unreachable objects and consolidate packs into one."""
-        self._run(["--git-dir", str(bare), "gc", "--prune=now", "--quiet"])
+        self._run(
+            ["--git-dir", str(bare), "gc", "--prune=now", "--quiet"],
+            low_priority=True,
+            timeout=self.gc_timeout_seconds,
+        )
 
     def remote_default_branch(self, url: str) -> str | None:
         result = self._run(["ls-remote", "--symref", url, "HEAD"])

@@ -96,6 +96,7 @@ def build_container(settings: Settings) -> Container:
         settings.git_timeout_seconds,
         idle_timeout_seconds=settings.git_idle_timeout_seconds,
         min_free_bytes=min_free_bytes,
+        gc_timeout_seconds=settings.git_timeout_seconds * 4,
     )
     files = FileService(repos, paths, git)
     policy = SyncPolicy(

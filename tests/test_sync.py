@@ -158,6 +158,36 @@ def test_sync_failure_is_recorded_and_backoff_applies(
     assert policy.is_due(failed, later)
 
 
+def test_pack_cleanup_removes_keep_and_tmp_packs_without_gc(
+    container: Container, monkeypatch, tmp_path: Path
+) -> None:
+    bare = container.paths.root / "mirror.git"
+    pack_dir = bare / "objects" / "pack"
+    pack_dir.mkdir(parents=True)
+    (pack_dir / "tmp_pack_abc").write_bytes(b"x")
+    (pack_dir / "tmp_idx_abc").write_bytes(b"x")
+    (pack_dir / "pack-123.keep").write_text("x", encoding="utf-8")
+    (pack_dir / "pack-123.pack").write_bytes(b"x")
+
+    gc_calls: list[Path] = []
+    monkeypatch.setattr(container.git, "gc", lambda path: gc_calls.append(path))
+
+    container.sync._cleanup_before_fetch(bare)
+    assert sorted(p.name for p in pack_dir.iterdir()) == ["pack-123.pack"]
+    assert gc_calls == []
+
+
+def test_pack_cleanup_never_raises(container: Container, monkeypatch, tmp_path: Path) -> None:
+    bare = tmp_path / "mirror.git"
+
+    def fail_cleanup(path: Path) -> bool:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(container.git, "clean_pack_garbage", fail_cleanup)
+
+    container.sync._remove_pack_debris(bare)
+
+
 def test_recovering_interrupted_sync_state(container: Container, repo_runs) -> None:
     source = container.paths.root / "never-cloned"
     identity = RepoIdentity(

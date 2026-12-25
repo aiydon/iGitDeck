@@ -199,8 +199,9 @@ class SyncService:
             self.git.init_mirror(repo.url, bare)
         else:
             # A previous attempt may have been interrupted after git finalized a
-            # pack but before refs were updated; clean that debris before retrying
-            # so duplicate packs do not accumulate across retries.
+            # pack but before refs were updated; remove temp packs and stale
+            # `.keep` markers before retrying. Full compaction stays in
+            # `maintenance compact` so a sync worker never blocks on gc.
             self._cleanup_before_fetch(bare)
             phase = SyncPhase.FETCHING
             self.progress.update(repo.id, phase=phase, percent=1, detail="抓取更新")
@@ -357,8 +358,10 @@ class SyncService:
     def _remove_pack_debris(self, bare: Path) -> None:
         try:
             had_keep = self.git.clean_pack_garbage(bare)
-            if had_keep and self._disk_has_room():
-                self.git.gc(bare)
+            if had_keep:
+                # Full compaction is operator-driven (`maintenance compact`),
+                # never part of normal sync cleanup.
+                logger.info("removed stale .keep markers from packs in %s", bare)
         except Exception:
             logger.exception("failed to clean pack debris in %s", bare)
 
