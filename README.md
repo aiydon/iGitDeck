@@ -35,7 +35,7 @@ make run       # uvicorn，监听 .env 中的 IGD_HOST:IGD_PORT
 ## 功能
 
 - **自动发现**：独立爬虫进程抓取 GitHub Trending，通过 `POST /api/repos` 加入同步列表；也支持页面手动添加（支持 GitLab 多级组，如 `openfoam/core/openfoam`）。
-- **镜像同步**：按 `平台/owner/repo` 落盘为 bare 镜像；定时 fetch、更新默认分支。同仓库互斥，失败按指数退避重试。同步时创建临时 worktree 供 scc 与 README 发现使用，完成后立即删除，磁盘上只保留 bare 镜像。
+- **镜像同步**：按 `平台/owner/repo` 落盘为 bare 镜像；定时 fetch、更新默认分支。同仓库互斥，失败按指数退避重试。同步时创建临时 worktree 供 scc 与 README 发现使用，完成后立即删除，磁盘上只保留 bare 镜像；默认分支提交未变化时跳过检出与 scc，只刷新同步时间与磁盘占用。
 - **资源保护**：git 以低优先级（`ionice`/`nice`）运行并限制打包线程与内存窗口；剩余磁盘低于 `IGD_MIN_FREE_DISK_MB` 时拒绝启动同步，传输中跌破阈值会立即中止；失败重试前清理临时 pack 与残留 `.keep`，避免重复 pack 累积。
 - **代码统计**：`scc --format json --percent` 统计代码/注释/空行/文件数，并记录镜像磁盘占用。
 - **语言口径**：所有可视化都统计 scc 报告的全部语言（含 JSON/YAML/TOML/CSV 与 Markdown），不再按编程/标记过滤；总览、详情、列表与语言筛选使用同一集合。百分比按字节加权并归一到 100%，`category` 只用于详情里的「配置 / 文档」标签，不参与过滤。
