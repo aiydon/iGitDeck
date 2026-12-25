@@ -61,3 +61,20 @@ def test_remove_refuses_while_syncing_without_force(
 def test_remove_unknown_repository(wired: Container, capsys: pytest.CaptureFixture[str]) -> None:
     assert maintenance.main(["remove", "999"]) == 1
     assert "不存在" in capsys.readouterr().err
+
+
+def test_compact_prunes_extra_refs(wired: Container, make_git_repo, git, capsys) -> None:
+    repo_id = make_repo(wired)
+    source = make_git_repo({"a.txt": "a\n"})
+    bare = wired.paths.bare_repo(Platform.GITHUB, "local", "removable")
+    bare.parent.mkdir(parents=True, exist_ok=True)
+    git(source, "clone", "--bare", "-q", ".", str(bare))
+    head = git(source, "rev-parse", "HEAD").strip()
+    git(bare, "update-ref", "refs/pull/1/head", head)
+
+    assert maintenance.main(["compact", str(repo_id)]) == 0
+
+    assert "refs-1" in capsys.readouterr().out
+    refs = git(bare, "for-each-ref", "--format=%(refname)").split()
+    assert "refs/pull/1/head" not in refs
+    assert "refs/heads/main" in refs

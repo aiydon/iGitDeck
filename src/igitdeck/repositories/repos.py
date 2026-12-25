@@ -191,6 +191,13 @@ class RepoRepository:
             ).fetchone()
         return _repo_record(row) if row else None
 
+    def all_records(self) -> list[RepoRecord]:
+        with self.db.connection() as connection:
+            rows = connection.execute(
+                f"SELECT {_repo_select()} FROM repos r ORDER BY r.id"
+            ).fetchall()
+        return [_repo_record(row) for row in rows]
+
     def list_page(self, query: RepoQuery, fts_query: str | None) -> tuple[list[RepoWithStats], int]:
         source = _list_source(query, fts_query)
         order_sql = self._order_sql(query.sort, query.order)

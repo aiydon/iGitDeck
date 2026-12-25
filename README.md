@@ -275,6 +275,8 @@ make repo-remove REPO_ID=12 FORCE=1  # 正在同步时强制删除
 uv run python -m igitdeck.maintenance remove 12
 ```
 
+磁盘长期运行后可执行 `make compact`（建议先停止服务）清理过期引用（`refs/pull/*` 等）、临时 pack 并 `git gc --prune=now` 重新打包所有镜像；`REPO_ID=12 make compact` 只处理单个仓库。
+
 完整契约由 FastAPI 生成：`/docs`、`/openapi.json`。前端类型通过
 
 ```bash

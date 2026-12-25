@@ -34,6 +34,7 @@ class Container:
         settings: Settings,
         paths: StoragePaths,
         db: Database,
+        git: GitClient,
         repos: RepoRepository,
         stats: StatsRepository,
         sync_runs: SyncRunRepository,
@@ -55,6 +56,7 @@ class Container:
         self.settings = settings
         self.paths = paths
         self.db = db
+        self.git = git
         self.repos = repos
         self.stats = stats
         self.sync_runs = sync_runs
@@ -162,6 +164,7 @@ def build_container(settings: Settings) -> Container:
         settings=settings,
         paths=paths,
         db=db,
+        git=git,
         repos=repos,
         stats=stats,
         sync_runs=sync_runs,
