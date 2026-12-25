@@ -308,10 +308,7 @@ class SyncService:
 
     def _remove_pack_debris(self, bare: Path) -> None:
         try:
-            removed_refs = self.git.prune_extra_refs(bare)
             had_keep = self.git.clean_pack_garbage(bare)
-            if removed_refs:
-                logger.info("pruned %s extra refs from %s", removed_refs, bare)
             if had_keep and self._disk_has_room():
                 self.git.gc(bare)
         except Exception:

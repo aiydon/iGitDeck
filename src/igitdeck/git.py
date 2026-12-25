@@ -307,6 +307,9 @@ class GitClient:
         else:
             self._run(args)
 
+    def pack_refs(self, bare: Path) -> None:
+        self._run(["--git-dir", str(bare), "pack-refs", "--all", "--prune"])
+
     def prune_extra_refs(self, bare: Path) -> int:
         """Delete refs outside `refs/heads/*` and `refs/tags/*`.
 

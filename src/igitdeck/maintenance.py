@@ -83,6 +83,7 @@ def _compact(container: Container, repo_id: int | None) -> int:
         try:
             removed = container.git.prune_extra_refs(bare)
             had_keep = container.git.clean_pack_garbage(bare)
+            container.git.pack_refs(bare)
             container.git.gc(bare)
         except GitCommandError as exc:
             failed += 1
