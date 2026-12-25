@@ -57,6 +57,13 @@ class StatsRepository:
                 (repo_id, cursor.lastrowid),
             )
 
+    def update_disk_bytes(self, repo_id: int, commit_sha: str, disk_bytes: int) -> None:
+        with self.db.transaction() as connection:
+            connection.execute(
+                "UPDATE repo_snapshots SET disk_bytes = ? WHERE repo_id = ? AND commit_sha = ?",
+                (disk_bytes, repo_id, commit_sha),
+            )
+
     def latest(self, repo_id: int) -> SnapshotRecord | None:
         with self.db.connection() as connection:
             row = connection.execute(

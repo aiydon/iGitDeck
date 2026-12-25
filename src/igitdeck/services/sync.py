@@ -21,7 +21,7 @@ from igitdeck.repositories.sync_runs import SyncRunRepository
 from igitdeck.services.metadata import MetadataClient
 from igitdeck.services.progress import ProgressTracker
 from igitdeck.services.readme import ReadmeService, ReadmeSource
-from igitdeck.services.stats_collector import StatsCollector
+from igitdeck.services.stats_collector import StatsCollector, directory_size
 from igitdeck.services.sync_errors import describe_sync_error
 from igitdeck.services.trends import TrendService
 
@@ -245,10 +245,15 @@ class SyncService:
             readme_text=repo.readme_text,
             description=repo.description,
         )
+        self.stats.update_disk_bytes(
+            repo.id,
+            mirror.commit_sha,
+            directory_size(mirror.bare / "objects"),
+        )
 
     def _capture(self, repo: RepoRecord, mirror: _Mirror) -> _Capture:
-        # Only the bare mirror is kept on disk; the checkout is temporary.
-        collected = self.collector.collect(mirror.worktree, disk_roots=[mirror.bare])
+        # Only the bare mirror persists; the temporary checkout is not disk usage.
+        collected = self.collector.collect(mirror.worktree, disk_roots=[mirror.bare / "objects"])
         readme = self.readme.inspect(mirror.worktree)
         description = repo.description or self.metadata.fetch_description(
             RepoIdentity(
