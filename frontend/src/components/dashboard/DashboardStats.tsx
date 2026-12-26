@@ -30,9 +30,9 @@ export function DashboardStats({
         icon={<CodeIcon size={19} />}
       />
       <StatCard
-        label="磁盘占用"
+        label="镜像占用"
         value={formatBytes(diskBytes)}
-        detail="镜像 + 工作区"
+        detail="镜像对象"
         icon={<DiskIcon size={19} />}
       />
       <StatCard

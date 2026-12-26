@@ -14,7 +14,7 @@ export function SidebarTotals({
         <strong>{compactNumber(codeLines)}</strong>
       </div>
       <div>
-        <span>磁盘</span>
+        <span>镜像</span>
         <strong>{formatBytes(diskBytes)}</strong>
       </div>
     </div>

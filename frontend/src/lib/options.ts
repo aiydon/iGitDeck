@@ -38,7 +38,7 @@ export const SORT_OPTIONS: Option<SortField>[] = [
   { value: "last_synced_at", label: "最后同步" },
   { value: "last_commit_at", label: "最后提交" },
   { value: "code_lines", label: "代码量" },
-  { value: "disk_bytes", label: "磁盘占用" },
+  { value: "disk_bytes", label: "镜像占用" },
   { value: "name", label: "仓库名" },
 ];
 

@@ -14,11 +14,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from igitdeck.config import Settings, load_settings
-from igitdeck.git import GitClient, GitCommandError
+from igitdeck.git import GitCommandError
 from igitdeck.logging_setup import configure_logging
 from igitdeck.models.repo import RepoStatus
 from igitdeck.paths import StoragePaths
 from igitdeck.services.container import Container, build_container
+from igitdeck.services.reconcile import reconcile_derived
+from igitdeck.services.stats_collector import directory_size
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -57,6 +59,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     restore = subcommands.add_parser("restore", help="restore the SQLite database from a backup")
     restore.add_argument("backup", type=Path, help="backup file to restore")
+    subcommands.add_parser(
+        "reconcile",
+        help="drop stats whose mirror is gone and refresh mirror sizes",
+    )
 
     args = parser.parse_args(argv)
     settings = load_settings()
@@ -78,6 +84,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "compact":
         return _compact(container, args.repo_id, args.workers, args.keep_worktrees)
+    if args.command == "reconcile":
+        result = reconcile_derived(container)
+        print(f"已清理 {result.cleared} 个失效统计，刷新 {result.refreshed} 个镜像大小")
+        return 0
     return _remove(container, args.repo_id, args.force)
 
 
@@ -152,16 +162,11 @@ def _compact(container: Container, repo_id: int | None, workers: int, keep_workt
     ]
     workers = max(1, workers)
     if workers == 1 or len(targets) <= 1:
-        results = [
-            _compact_one(container.git, container.paths, record, keep_worktrees)
-            for record in targets
-        ]
+        results = [_compact_one(container, record, keep_worktrees) for record in targets]
     else:
         with ThreadPoolExecutor(max_workers=min(workers, len(targets))) as executor:
             futures = [
-                executor.submit(
-                    _compact_one, container.git, container.paths, record, keep_worktrees
-                )
+                executor.submit(_compact_one, container, record, keep_worktrees)
                 for record in targets
             ]
             results = [future.result() for future in futures]
@@ -178,9 +183,9 @@ def _compact(container: Container, repo_id: int | None, workers: int, keep_workt
     return 1 if failed else 0
 
 
-def _compact_one(
-    git: GitClient, paths: StoragePaths, record, keep_worktrees: bool
-) -> tuple[str, bool]:
+def _compact_one(container: Container, record, keep_worktrees: bool) -> tuple[str, bool]:
+    git = container.git
+    paths = container.paths
     bare = paths.bare_repo(record.platform, record.owner, record.name)
     try:
         removed = git.prune_extra_refs(bare)
@@ -193,6 +198,10 @@ def _compact_one(
         if removed or had_keep or _pack_count(bare) > 0:
             git.pack_refs(bare)
             git.gc(bare)
+        if record.commit_sha:
+            container.stats.update_disk_bytes(
+                record.id, record.commit_sha, directory_size(bare / "objects")
+            )
     except GitCommandError as exc:
         return f"{record.full_name}: {exc}", True
     return (

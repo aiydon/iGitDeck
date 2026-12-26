@@ -46,7 +46,9 @@ class TrendRepository:
         with self.db.transaction() as connection:
             owner = connection.execute(
                 """
-                SELECT t.commit_sha AS trend_commit, r.commit_sha AS repo_commit
+                SELECT t.commit_sha AS trend_commit,
+                       r.commit_sha AS repo_commit,
+                       r.status AS repo_status
                 FROM repos r
                 LEFT JOIN repo_trends t ON t.repo_id = r.id
                 WHERE r.id = ?
@@ -97,8 +99,40 @@ class TrendRepository:
                 """,
                 [(repo_id, day.day.isoformat(), day.commits) for day in activity],
             )
-            if owner is not None and commit_sha == owner["repo_commit"]:
+            if (
+                owner is not None
+                and owner["repo_status"] == "ready"
+                and commit_sha == owner["repo_commit"]
+            ):
                 add_repo_activity(connection, repo_id)
+
+    def exists(self, repo_id: int) -> bool:
+        with self.db.connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM repo_trends WHERE repo_id = ?", (repo_id,)
+            ).fetchone()
+        return row is not None
+
+    def clear(self, repo_id: int) -> None:
+        """Drop insights for a repository whose mirror is gone or reset."""
+        with self.db.transaction() as connection:
+            current = connection.execute(
+                """
+                SELECT r.commit_sha AS repo_commit, t.commit_sha AS trend_commit
+                FROM repos r
+                LEFT JOIN repo_trends t ON t.repo_id = r.id
+                WHERE r.id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            if (
+                current is not None
+                and current["trend_commit"] is not None
+                and current["trend_commit"] == current["repo_commit"]
+            ):
+                subtract_repo_activity(connection, repo_id)
+            connection.execute("DELETE FROM repo_activity WHERE repo_id = ?", (repo_id,))
+            connection.execute("DELETE FROM repo_trends WHERE repo_id = ?", (repo_id,))
 
     def get(self, repo_id: int) -> RepoLineTrend | None:
         with self.db.connection() as connection:

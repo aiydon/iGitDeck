@@ -208,6 +208,10 @@ class TrendService:
         except Exception as exc:  # git history is derived data
             logger.warning("git insights unavailable for repo %s: %s", repo_id, exc)
 
+    def clear(self, repo_id: int) -> None:
+        """Discard stored insights after a mirror reset or removal."""
+        self.trends.clear(repo_id)
+
     def record(self, repo_id: int, commit_sha: str | None) -> RepoLineTrend | None:
         """Return stored series only when they describe the mirrored commit."""
         if commit_sha is None:

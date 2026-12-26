@@ -98,6 +98,27 @@ class StatsRepository:
             if new_matched:
                 add_repo_languages(connection, repo_id)
 
+    def clear(self, repo_id: int) -> None:
+        """Drop derived stats for a repository whose mirror is gone or reset."""
+        with self.db.transaction() as connection:
+            current = connection.execute(
+                """
+                SELECT r.commit_sha AS repo_commit, s.commit_sha AS snapshot_commit
+                FROM repos r
+                LEFT JOIN repo_snapshots s ON s.repo_id = r.id
+                WHERE r.id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            if (
+                current is not None
+                and current["snapshot_commit"] is not None
+                and current["snapshot_commit"] == current["repo_commit"]
+            ):
+                subtract_repo_languages(connection, repo_id)
+            connection.execute("DELETE FROM repo_languages WHERE repo_id = ?", (repo_id,))
+            connection.execute("DELETE FROM repo_snapshots WHERE repo_id = ?", (repo_id,))
+
     def update_disk_bytes(self, repo_id: int, commit_sha: str, disk_bytes: int) -> None:
         with self.db.transaction() as connection:
             connection.execute(
@@ -114,7 +135,7 @@ class StatsRepository:
         return _snapshot_record(row) if row else None
 
     def disk_bytes(self) -> int:
-        """Total mirror + worktree size of the current snapshots."""
+        """Total mirror object size of the current snapshots."""
         with self.db.connection() as connection:
             row = connection.execute(
                 f"""

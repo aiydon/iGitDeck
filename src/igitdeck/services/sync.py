@@ -208,6 +208,11 @@ class SyncService:
         # objects, so an interrupted multi-GB clone continues where it stopped.
         first_attempt = not self.git.has_origin(bare)
         if first_attempt:
+            # Wiping the mirror invalidates everything derived from it. Leaving
+            # old snapshots behind would keep failed repositories' code lines
+            # and disk size in the dashboard totals.
+            self.stats.clear(repo.id)
+            self.trends.clear(repo.id)
             shutil.rmtree(bare, ignore_errors=True)
             phase = SyncPhase.CLONING
             self.progress.update(repo.id, phase=phase, percent=1, detail="初始化镜像")

@@ -296,6 +296,14 @@ class GitClient:
             return False
         return True
 
+    def has_commit(self, bare: Path, commit_sha: str) -> bool:
+        """Whether the mirror still contains this commit object."""
+        try:
+            self._run(["--git-dir", str(bare), "cat-file", "-e", f"{commit_sha}^{{commit}}"])
+        except GitCommandError:
+            return False
+        return True
+
     def fetch_ref(
         self,
         bare: Path,

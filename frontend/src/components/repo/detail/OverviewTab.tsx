@@ -47,9 +47,9 @@ export function OverviewTab({ repo, nextSyncAt }: OverviewTabProps) {
           icon={<FileIcon size={19} />}
         />
         <StatCard
-          label="磁盘占用"
+          label="镜像占用"
           value={stats ? formatBytes(stats.disk_bytes) : "—"}
-          detail="镜像 + 工作区"
+          detail="镜像对象"
           icon={<DiskIcon size={19} />}
         />
       </section>

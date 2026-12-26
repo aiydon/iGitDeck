@@ -22,6 +22,7 @@ from igitdeck.clock import utcnow
 from igitdeck.config import Settings, load_settings
 from igitdeck.logging_setup import configure_logging
 from igitdeck.services.container import build_container
+from igitdeck.services.reconcile import reconcile_derived
 from igitdeck.services.trends import INSIGHTS_VERSION
 
 if TYPE_CHECKING:
@@ -66,6 +67,7 @@ def create_app(settings: Settings | None = None, *, with_logging: bool = True) -
                 interrupted_repos,
                 interrupted_runs,
             )
+        await asyncio.to_thread(reconcile_derived, container)
 
         scheduler_task: asyncio.Task[None] | None = None
         if resolved_settings.auto_sync:
