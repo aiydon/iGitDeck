@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from igitdeck.models.repo import RepoStatus
-from igitdeck.services.stats_collector import directory_size
 
 if TYPE_CHECKING:
     from igitdeck.services.container import Container
@@ -53,8 +53,8 @@ def reconcile_derived(container: Container) -> ReconcileResult:
             and record.status is not RepoStatus.READY
             and record.commit_sha is not None
         ):
-            size = directory_size(bare / "objects")
-            if size != snapshot.disk_bytes:
+            size = _pack_bytes(bare)
+            if size and size != snapshot.disk_bytes:
                 container.stats.update_disk_bytes(record.id, record.commit_sha, size)
                 result.refreshed += 1
 
@@ -65,3 +65,18 @@ def reconcile_derived(container: Container) -> ReconcileResult:
             result.refreshed,
         )
     return result
+
+
+def _pack_bytes(bare: Path) -> int:
+    """Sum pack files without walking millions of loose object directories."""
+    pack_dir = bare / "objects" / "pack"
+    if not pack_dir.is_dir():
+        return 0
+    total = 0
+    for entry in pack_dir.iterdir():
+        if entry.is_file() and entry.name.endswith(".pack"):
+            try:
+                total += entry.stat().st_size
+            except OSError:
+                continue
+    return total
