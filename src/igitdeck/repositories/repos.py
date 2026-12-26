@@ -254,12 +254,20 @@ class RepoRepository:
             trend = connection.execute(
                 "SELECT commit_sha FROM repo_trends WHERE repo_id = ?", (repo_id,)
             ).fetchone()
-            if trend is not None and trend["commit_sha"] == row["commit_sha"]:
+            if (
+                row["status"] == RepoStatus.READY.value
+                and trend is not None
+                and trend["commit_sha"] == row["commit_sha"]
+            ):
                 subtract_repo_activity(connection, repo_id)
             snapshot = connection.execute(
                 "SELECT commit_sha FROM repo_snapshots WHERE repo_id = ?", (repo_id,)
             ).fetchone()
-            if snapshot is not None and snapshot["commit_sha"] == row["commit_sha"]:
+            if (
+                row["status"] == RepoStatus.READY.value
+                and snapshot is not None
+                and snapshot["commit_sha"] == row["commit_sha"]
+            ):
                 subtract_repo_languages(connection, repo_id)
             connection.execute("DELETE FROM repos WHERE id = ?", (repo_id,))
         return _repo_record(row)
@@ -335,6 +343,30 @@ class RepoRepository:
 
     def mark_syncing(self, repo_id: int, started_at: datetime) -> None:
         with self.db.transaction() as connection:
+            current = connection.execute(
+                """
+                SELECT r.status AS repo_status,
+                       r.commit_sha AS repo_commit,
+                       t.commit_sha AS trend_commit,
+                       s.commit_sha AS snapshot_commit
+                FROM repos r
+                LEFT JOIN repo_trends t ON t.repo_id = r.id
+                LEFT JOIN repo_snapshots s ON s.repo_id = r.id
+                WHERE r.id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            if current is not None and current["repo_status"] == RepoStatus.READY.value:
+                if (
+                    current["trend_commit"] is not None
+                    and current["trend_commit"] == current["repo_commit"]
+                ):
+                    subtract_repo_activity(connection, repo_id)
+                if (
+                    current["snapshot_commit"] is not None
+                    and current["snapshot_commit"] == current["repo_commit"]
+                ):
+                    subtract_repo_languages(connection, repo_id)
             connection.execute(
                 "UPDATE repos SET status = ?, last_attempt_at = ?, "
                 "error_message = NULL WHERE id = ?",
@@ -357,6 +389,7 @@ class RepoRepository:
             current = connection.execute(
                 """
                 SELECT r.commit_sha AS repo_commit,
+                       r.status AS repo_status,
                        t.commit_sha AS trend_commit,
                        s.commit_sha AS snapshot_commit
                 FROM repos r
@@ -366,14 +399,15 @@ class RepoRepository:
                 """,
                 (repo_id,),
             ).fetchone()
+            included = current is not None and current["repo_status"] == RepoStatus.READY.value
             old_trend_matched = (
-                current is not None
+                included
                 and current["trend_commit"] is not None
                 and current["trend_commit"] == current["repo_commit"]
             )
             new_trend_matched = current is not None and current["trend_commit"] == commit_sha
             old_lang_matched = (
-                current is not None
+                included
                 and current["snapshot_commit"] is not None
                 and current["snapshot_commit"] == current["repo_commit"]
             )

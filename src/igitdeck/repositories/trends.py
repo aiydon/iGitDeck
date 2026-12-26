@@ -57,6 +57,7 @@ class TrendRepository:
             ).fetchone()
             old_matched = (
                 owner is not None
+                and owner["repo_status"] == "ready"
                 and owner["trend_commit"] is not None
                 and owner["trend_commit"] == owner["repo_commit"]
             )
@@ -118,7 +119,9 @@ class TrendRepository:
         with self.db.transaction() as connection:
             current = connection.execute(
                 """
-                SELECT r.commit_sha AS repo_commit, t.commit_sha AS trend_commit
+                SELECT r.commit_sha AS repo_commit,
+                       r.status AS repo_status,
+                       t.commit_sha AS trend_commit
                 FROM repos r
                 LEFT JOIN repo_trends t ON t.repo_id = r.id
                 WHERE r.id = ?
@@ -127,6 +130,7 @@ class TrendRepository:
             ).fetchone()
             if (
                 current is not None
+                and current["repo_status"] == "ready"
                 and current["trend_commit"] is not None
                 and current["trend_commit"] == current["repo_commit"]
             ):

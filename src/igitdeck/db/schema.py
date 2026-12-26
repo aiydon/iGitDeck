@@ -5,7 +5,7 @@ Bump SCHEMA_VERSION and append the migration statements when the schema changes.
 
 from __future__ import annotations
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # Each entry upgrades the database from the previous version to its key.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -319,6 +319,48 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
             error_message = NULL
         WHERE status = 'error'
           AND error_message IN ('同步超时，稍后自动重试', '磁盘空间不足，请清理后重试')
+        """,
+    ),
+    9: (
+        # Statistics/insights and dashboard totals describe ready mirrors only.
+        # Older deployments kept snapshots for failed/pending repositories whose
+        # mirrors had been removed, inflating line counts and disk usage.
+        """
+        DELETE FROM repo_snapshots
+        WHERE repo_id IN (SELECT id FROM repos WHERE status != 'ready')
+        """,
+        """
+        DELETE FROM repo_languages
+        WHERE repo_id IN (SELECT id FROM repos WHERE status != 'ready')
+        """,
+        """
+        DELETE FROM repo_trends
+        WHERE repo_id IN (SELECT id FROM repos WHERE status != 'ready')
+        """,
+        """
+        DELETE FROM repo_activity
+        WHERE repo_id IN (SELECT id FROM repos WHERE status != 'ready')
+        """,
+        "DELETE FROM language_totals",
+        """
+        INSERT INTO language_totals (name, code_lines, files, bytes, repos)
+        SELECT l.name, sum(l.code), sum(l.files), sum(l.bytes), count(DISTINCT l.repo_id)
+        FROM repo_languages l
+        JOIN repos r ON r.id = l.repo_id
+        JOIN repo_snapshots s
+            ON s.repo_id = l.repo_id AND s.commit_sha = r.commit_sha
+        WHERE r.status = 'ready'
+        GROUP BY l.name
+        """,
+        "DELETE FROM dashboard_activity",
+        """
+        INSERT INTO dashboard_activity (day, commits)
+        SELECT a.day, sum(a.commits)
+        FROM repo_activity a
+        JOIN repo_trends t ON t.repo_id = a.repo_id
+        JOIN repos r ON r.id = t.repo_id
+        WHERE r.status = 'ready' AND r.commit_sha = t.commit_sha
+        GROUP BY a.day
         """,
     ),
 }

@@ -109,3 +109,44 @@ def test_sync_fresh_attempt_clears_old_derived_data(
     assert container.stats.language_totals() == []
     assert container.dashboard.overview().total_code_lines == 0
     assert container.dashboard.overview().total_disk_bytes == 0
+
+
+def test_totals_only_include_ready_repositories(container: Container) -> None:
+    record = _add_repo(container, "transitions")
+    commit = "a" * 40
+    container.repos.mark_success(
+        record.id,
+        synced_at=datetime.now(UTC),
+        default_branch="main",
+        commit_sha=commit,
+        last_commit_at=datetime.now(UTC),
+        readme_path=None,
+        readme_text=None,
+        description=None,
+    )
+    container.stats.add_snapshot(record.id, _stats(commit))
+    assert container.dashboard.overview().total_code_lines == 10
+    assert container.dashboard.overview().total_disk_bytes == 1234
+
+    container.repos.mark_syncing(record.id, datetime.now(UTC))
+    assert container.dashboard.overview().total_code_lines == 0
+    assert container.dashboard.overview().total_disk_bytes == 0
+    assert container.stats.language_totals() == []
+
+    container.repos.mark_success(
+        record.id,
+        synced_at=datetime.now(UTC),
+        default_branch="main",
+        commit_sha=commit,
+        last_commit_at=datetime.now(UTC),
+        readme_path=None,
+        readme_text=None,
+        description=None,
+    )
+    assert container.dashboard.overview().total_code_lines == 10
+    assert container.stats.language_totals()[0].code_lines == 10
+
+    container.repos.mark_syncing(record.id, datetime.now(UTC))
+    container.repos.mark_failure(record.id, "boom")
+    assert container.dashboard.overview().total_code_lines == 0
+    assert container.dashboard.overview().total_disk_bytes == 0
